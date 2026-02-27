@@ -1,0 +1,2564 @@
+{
+  "name": "contact scraping -sales",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 2,
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 22
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -3328,
+        2192
+      ],
+      "id": "f9ec7946-bf27-4020-b9c6-e3a46c4805f8",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": " original_url",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        -544,
+        -384
+      ],
+      "id": "ebaa477d-8aad-4f58-8168-8c059ff2a264",
+      "name": "Split Out"
+    },
+    {
+      "parameters": {
+        "url": "={{$json[\"original_url\"]}}\n",
+        "options": {
+          "allowUnauthorizedCerts": true
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -96,
+        -304
+      ],
+      "id": "edf77fb6-fac5-461c-8065-2298233ce257",
+      "name": "HTTP Request3",
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ⚠️ MODE: \"Run Once for All Items\"\n\nconst inputItems = $input.all();\nconst originalData = $('Code in JavaScript6').all();\n\n// ===== UNIQUE ID COUNTER PER DOMAIN =====\nconst domainCounters = {};\n\nreturn inputItems.map((item, index) => {\n  const html = item.json.data || \"\";\n  const eventData = originalData[index]?.json || {};\n  \n  const eventName = eventData.event_name || item.json.event_name || null;\n  const eventDate = eventData.event_date || item.json.event_date || null;\n  const originalUrl = eventData.original_url || item.json.original_url || null;\n  const sourceUrl = eventData.hitex_url || item.json.hitex_url || null;\n\n  // ===== GENERATE UNIQUE EVENT ID =====\n  const generateEventId = (url) => {\n    if (!url) return null;\n    try {\n      let domain = url.replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split('/')[0].split('.')[0];\n      domain = domain.toLowerCase().replace(/[^a-z0-9]/g, '');\n      if (!domainCounters[domain]) domainCounters[domain] = 0;\n      domainCounters[domain]++;\n      return `${domain}_${String(domainCounters[domain]).padStart(3, '0')}`;\n    } catch (e) { return null; }\n  };\n\n  const eventId = generateEventId(sourceUrl || originalUrl);\n\n  // ===== FULL TEXT EXTRACTION =====\n  const fullText = html\n    .replace(/<style[^>]*>[\\s\\S]*?<\\/style>/gi, ' ')\n    .replace(/<script(?! type=\"application\\/ld\\+json\")[^>]*>[\\s\\S]*?<\\/script>/gi, ' ')\n    .replace(/<!--[\\s\\S]*?-->/g, ' ')\n    .replace(/<[^>]*>/g, ' ')\n    .replace(/&nbsp;/gi, ' ')\n    .replace(/&amp;/gi, '&')\n    .replace(/&#(\\d+);/g, (m, n) => String.fromCharCode(n))\n    .replace(/&[a-z]+;/gi, ' ')\n    .replace(/\\s+/g, ' ')\n    .trim();\n\n  // ===== JSON-LD EXTRACTION =====\n  let ld = null;\n  const jsonLdMatches = html.match(/<script type=\"application\\/ld\\+json\">([\\s\\S]*?)<\\/script>/gi) || [];\n  for (const m of jsonLdMatches) {\n    try {\n      const content = m.replace(/<\\/?script[^>]*>/gi, '');\n      const parsed = JSON.parse(content);\n      if (parsed?.organizer || parsed?.['@type'] === 'Event' || parsed?.telephone || parsed?.email) {\n        ld = parsed; break;\n      }\n    } catch(e) {}\n  }\n  const org = ld?.organizer || {};\n  const loc = ld?.location || {};\n  const addr = loc?.address || {};\n\n  // ============================================\n  // ===== EMAIL EXTRACTION =====\n  // ============================================\n  let emails = new Set();\n  let m;\n\n  // 1. Mailto links\n  const mailtoRx = /href=[\"']mailto:([^\"'?#\\s<>]+)/gi;\n  while ((m = mailtoRx.exec(html)) !== null) {\n    emails.add(m[1].toLowerCase().trim());\n  }\n\n  // 2. JSON-LD emails\n  [ld?.email, org?.email, ld?.contactPoint?.email].forEach(e => {\n    if (e) emails.add(e.toLowerCase());\n  });\n\n  // 3. Standard email pattern\n  const emailRx = /[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,6}/gi;\n  (html.match(emailRx) || []).forEach(e => emails.add(e.toLowerCase()));\n  (fullText.match(emailRx) || []).forEach(e => emails.add(e.toLowerCase()));\n\n  // 4. Obfuscated emails [at] [dot]\n  const obfRx = /([a-z0-9._%+-]+)\\s*[\\[\\(]\\s*at\\s*[\\]\\)]\\s*([a-z0-9.-]+)\\s*[\\[\\(]\\s*dot\\s*[\\]\\)]\\s*([a-z]{2,})/gi;\n  while ((m = obfRx.exec(fullText)) !== null) {\n    emails.add(`${m[1]}@${m[2]}.${m[3]}`.toLowerCase());\n  }\n\n  // Filter invalid emails\n  const badEmail = /example|domain|test@|your@|sentry|cloudflare|wix|\\.png|\\.jpg|\\.js|\\.css|google\\.com|gstatic|facebook\\.com|twitter\\.com|instagram\\.com/i;\n  emails = [...emails].filter(e => {\n    if (!e || e.length < 6) return false;\n    const parts = e.split('@');\n    if (parts.length !== 2 || !parts[1].includes('.')) return false;\n    if (badEmail.test(e)) return false;\n    return true;\n  });\n\n  // ============================================\n  // ===== PHONE EXTRACTION =====\n  // ============================================\n  let phones = new Set();\n\n  // 1. Tel links\n  const telRx = /href=[\"']tel:([^\"'<>]+)[\"']/gi;\n  while ((m = telRx.exec(html)) !== null) {\n    phones.add(m[1]);\n  }\n\n  // 2. JSON-LD phones\n  [ld?.telephone, org?.telephone, ld?.contactPoint?.telephone].forEach(p => {\n    if (p) phones.add(p);\n  });\n\n  // 3. WhatsApp numbers\n  const waNumRx = /wa\\.me\\/(\\d+)/gi;\n  while ((m = waNumRx.exec(html)) !== null) {\n    phones.add('+' + m[1]);\n  }\n\n  // 4. Indian phone patterns\n  const phonePatterns = [\n    /\\+91[-.\\s]?[6-9]\\d{4}[-.\\s]?\\d{5}/g,\n    /\\+91[-.\\s]?[6-9]\\d{9}/g,\n    /\\b91[-.\\s]?[6-9]\\d{4}[-.\\s]?\\d{5}/g,\n    /\\b91[6-9]\\d{9}\\b/g,\n    /\\b0[6-9]\\d{4}[-.\\s]?\\d{5}/g,\n    /\\b[6-9]\\d{4}[-.\\s]?\\d{5}\\b/g,\n    /\\b[6-9]\\d{9}\\b/g,\n    /\\b0(?:11|22|33|44|40|80|79|20|124|120)[-.\\s]?\\d{7,8}\\b/g,\n    /\\b1800[-.\\s]?\\d{3}[-.\\s]?\\d{4,6}\\b/g\n  ];\n\n  phonePatterns.forEach(rx => {\n    (fullText.match(rx) || []).forEach(p => phones.add(p));\n    (html.match(rx) || []).forEach(p => phones.add(p));\n  });\n\n  // 5. Numbers near keywords\n  const keywordRx = /(?:phone|mobile|tel|call|contact|whatsapp)[\\s:.\\-]*([+\\d\\s\\-\\(\\)]{10,})/gi;\n  while ((m = keywordRx.exec(fullText)) !== null) {\n    phones.add(m[1]);\n  }\n\n  // Normalize phones\n  phones = [...phones].map(p => {\n    let d = p.toString().replace(/[\\s\\-\\(\\)\\.\\,]+/g, '').replace(/\\D/g, '');\n    if (d.length === 10 && /^[6-9]/.test(d)) return '+91' + d;\n    if (d.length === 11 && d.startsWith('0')) return '+91' + d.slice(1);\n    if (d.length === 12 && d.startsWith('91')) return '+' + d;\n    if (d.startsWith('1800') && d.length >= 10) return d;\n    return null;\n  }).filter(p => {\n    if (!p) return false;\n    const d = p.replace(/\\D/g, '');\n    if (d.length === 12 && /^91[6-9]\\d{9}$/.test(d)) return true;\n    if (d.startsWith('1800') && d.length >= 10) return true;\n    return false;\n  });\n\n  // Dedupe phones\n  const seenDigits = new Set();\n  phones = phones.filter(p => {\n    const last10 = p.replace(/\\D/g, '').slice(-10);\n    if (seenDigits.has(last10)) return false;\n    seenDigits.add(last10);\n    return true;\n  });\n\n  // ============================================\n  // ===== SOCIAL MEDIA EXTRACTION =====\n  // ============================================\n  const getSocial = (domains) => {\n    const list = Array.isArray(domains) ? domains : [domains];\n    const results = [];\n    list.forEach(domain => {\n      const rx = new RegExp(`href=[\"'](https?://(?:www\\\\.)?${domain}/[^\"'\\\\s<>]+)[\"']`, 'gi');\n      let match;\n      while ((match = rx.exec(html)) !== null) {\n        let url = match[1].split(/[?#]/)[0];\n        if (!/share|intent|plugins|\\.png|\\.jpg|\\.svg/i.test(url)) {\n          results.push(url);\n        }\n      }\n    });\n    return [...new Set(results)];\n  };\n\n  // WhatsApp link\n  const waLinkRx = /href=[\"'](https?:\\/\\/(?:wa\\.me|api\\.whatsapp\\.com)[^\"'<>]+)[\"']/i;\n  const waMatch = html.match(waLinkRx);\n  const whatsapp = waMatch ? waMatch[1] : null;\n\n  const linkedin = getSocial('linkedin\\\\.com');\n  const facebook = getSocial('facebook\\\\.com');\n  const instagram = getSocial('instagram\\\\.com');\n  const twitter = getSocial(['twitter\\\\.com', 'x\\\\.com']);\n  const youtube = getSocial(['youtube\\\\.com', 'youtu\\\\.be']);\n\n  // ===== LOGO =====\n  const ogImgRx = /property=[\"']og:image[\"'][^>]+content=[\"']([^\"']+)[\"']/i;\n  const ogMatch = html.match(ogImgRx);\n  const logo = ogMatch?.[1] || ld?.image?.[0] || null;\n\n  // ===== OUTPUT =====\n  const fairId = eventName?.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || null;\n  const socialCount = [whatsapp, linkedin.length, facebook.length, instagram.length, twitter.length, youtube.length].filter(Boolean).length;\n\n  return {\n    json: {\n      event_id: eventId,\n      fair_id: fairId,\n      event_name: eventName,\n      official_website: originalUrl,\n      fair_date: eventDate,\n      fair_status: \"active\",\n      venue: loc?.name || null,\n      city: addr?.addressLocality || \"Hyderabad\",\n      country: addr?.addressCountry || \"India\",\n      source_url: sourceUrl,\n      logo: logo,\n      emails: emails.length > 0 ? emails.join(', ') : null,\n      phones: phones.length > 0 ? phones.join(', ') : null,\n      whatsapp: whatsapp,\n      linkedin: linkedin[0] || null,\n      facebook: facebook[0] || null,\n      instagram: instagram[0] || null,\n      twitter: twitter[0] || null,\n      youtube: youtube[0] || null,\n      email_count: emails.length,\n      phone_count: phones.length,\n      social_count: socialCount,\n      has_original_website: !!originalUrl,\n      needs_search: emails.length === 0 && phones.length === 0,\n      error: null\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -96,
+        -528
+      ],
+      "id": "143621fa-8daa-444d-b8a9-a2782f4a8a18",
+      "name": "Code in JavaScript2"
+    },
+    {
+      "parameters": {
+        "url": "https://r.jina.ai/https://hitex.co.in/events/upcoming.html",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "jinaAiApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Return-Format"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -992,
+        -480
+      ],
+      "id": "e0d52054-60a8-4b3f-9c4a-389a34f19faa",
+      "name": "http scrape -1",
+      "credentials": {
+        "jinaAiApi": {
+          "id": "Imm42a958BNKFZVT",
+          "name": "Jina AI account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. Get input\nconst items = $input.all();\nconst markdown = items[0].json.data || \"\";\nconst events = [];\n\n// 2. Define Regex to capture the full Event Block\n// Structure: [Image](ImageLink) -> Day -> ### [Name](HitexLink) -> [Date](DateLink)\nconst eventRegex = /\\[!\\[.*?\\]\\(.*?\\)\\]\\((.*?)\\)[\\s\\S]*?### \\[(.*?)\\]\\((.*?)\\)[\\s\\S]*?\\[(.*?)\\]\\((.*?)\\)/g;\n\n// 3. Extract all events\nconst matches = [...markdown.matchAll(eventRegex)];\n\nfor (const match of matches) {\n    const imageLink = match[1].trim();   // Link attached to the image\n    const name = match[2].trim();        // Event Name\n    const hitexLink = match[3].trim();   // Link attached to the title (usually internal)\n    const dateText = match[4].trim();    // Date string (e.g., \"19 Dec 2025\")\n    const dateLink = match[5].trim();    // Link attached to the date\n\n    // 4. Smart URL Selection Logic\n    // We want the \"Original\" URL, which is usually NOT 'hitex.co.in'\n    let originalUrl = null;\n\n    // Check Image Link first (often the most accurate external link)\n    if (imageLink && !imageLink.includes('hitex.co.in')) {\n        originalUrl = imageLink;\n    } \n    // Fallback to Date Link\n    else if (dateLink && !dateLink.includes('hitex.co.in')) {\n        originalUrl = dateLink;\n    }\n    // If both are Hitex links, the event might not have an external site listed\n    else {\n        originalUrl = hitexLink; \n    }\n\n    // 5. Push to results\n    events.push({\n        event_name: name,\n        event_date: dateText,\n        original_url: originalUrl, // The external site (e.g., acetechexpo.com)\n        hitex_url: hitexLink       // The internal reference\n    });\n}\n\n// 6. Return structured data\nreturn events.map(event => ({ json: event }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -768,
+        -480
+      ],
+      "id": "4f32efc5-b3bf-4101-afba-4304246b7ff4",
+      "name": "Code in JavaScript6"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -320,
+        -384
+      ],
+      "id": "f9c7fff3-4b86-41e7-9e00-6fd183d71115",
+      "name": "Loop Over Items2"
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "16Hrj5YFtDjTxFDStcoAarTjqJnEv9An9PLat6gwXU8Q",
+          "mode": "list",
+          "cachedResultName": "lead scraper-1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/16Hrj5YFtDjTxFDStcoAarTjqJnEv9An9PLat6gwXU8Q/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "hitex",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/16Hrj5YFtDjTxFDStcoAarTjqJnEv9An9PLat6gwXU8Q/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "event_id"
+          ],
+          "schema": [
+            {
+              "id": "event_id",
+              "displayName": "event_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "fair_id",
+              "displayName": "fair_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "event_name",
+              "displayName": "event_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "official_website",
+              "displayName": "official_website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "fair_date",
+              "displayName": "fair_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "fair_status",
+              "displayName": "fair_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "venue",
+              "displayName": "venue",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "city",
+              "displayName": "city",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "country",
+              "displayName": "country",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "source_url",
+              "displayName": "source_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "logo",
+              "displayName": "logo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "emails",
+              "displayName": "emails",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "phones",
+              "displayName": "phones",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "whatsapp",
+              "displayName": "whatsapp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "linkedin",
+              "displayName": "linkedin",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "facebook",
+              "displayName": "facebook",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "instagram",
+              "displayName": "instagram",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "twitter",
+              "displayName": "twitter",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "youtube",
+              "displayName": "youtube",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "email_count",
+              "displayName": "email_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "phone_count",
+              "displayName": "phone_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "social_count",
+              "displayName": "social_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "has_original_website",
+              "displayName": "has_original_website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "needs_search",
+              "displayName": "needs_search",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        128,
+        -528
+      ],
+      "id": "c9362ccd-ea96-40ca-9b39-252b66e6e440",
+      "name": "Append or update row in sheet1",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "VZ12jhLOk00TSamu",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://r.jina.ai/https://indiaexpomart.com/upcoming-events/",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "jinaAiApi",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "b91a6e4e-4770-4631-b053-0569a3a847ba",
+      "name": "Fetch Listing Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        -1008,
+        2192
+      ],
+      "retryOnFail": true,
+      "typeVersion": 4.2,
+      "credentials": {
+        "jinaAiApi": {
+          "id": "Imm42a958BNKFZVT",
+          "name": "Jina AI account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst content = response.data || response.body || response.text || '';\n\nif (!content) return [{ json: { error: 'Failed to fetch listing page' } }];\n\nconst events = [];\nconst seen = new Set();\n\nconst linkPattern = /\\[([^\\]]+)\\]\\((https:\\/\\/indiaexpomart\\.com\\/event\\/([a-zA-Z0-9-]+)\\/?\\))/gi;\nlet match;\nwhile ((match = linkPattern.exec(content)) !== null) {\n  const slug = match[3];\n  if (!seen.has(slug)) {\n    seen.add(slug);\n    events.push({ json: { slug, eventUrl: match[2].replace(/\\)$/, ''), event_name_from_list: match[1].trim() } });\n  }\n}\n\nconst plainPattern = /https:\\/\\/indiaexpomart\\.com\\/event\\/([a-zA-Z0-9-]+)\\/?/gi;\nwhile ((match = plainPattern.exec(content)) !== null) {\n  if (!seen.has(match[1])) {\n    seen.add(match[1]);\n    events.push({ json: { slug: match[1], eventUrl: match[0], event_name_from_list: '' } });\n  }\n}\n\nreturn events.length > 0 ? events : [{ json: { error: 'No events found' } }];"
+      },
+      "id": "4dd30d3e-897e-4bc6-90f9-8267c405ec3b",
+      "name": "Extract Event URLs",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        -784,
+        2192
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "options": {
+          "reset": false
+        }
+      },
+      "id": "bff4fd83-065a-48df-b2d5-c3f6eba75588",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "position": [
+        -560,
+        2192
+      ],
+      "typeVersion": 3
+    },
+    {
+      "parameters": {
+        "url": "=https://r.jina.ai/{{ $json.eventUrl }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "jinaAiApi",
+        "options": {
+          "timeout": 25000
+        }
+      },
+      "id": "11f48dc3-7e4a-47ea-a7b0-39122f68c357",
+      "name": "Fetch Event Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        -336,
+        2208
+      ],
+      "retryOnFail": true,
+      "typeVersion": 4.2,
+      "credentials": {
+        "jinaAiApi": {
+          "id": "Imm42a958BNKFZVT",
+          "name": "Jina AI account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst content = item.data || item.body || item.text || '';\n\n// Get original data from Loop node\nlet eventUrl = '';\nlet slug = '';\nlet eventNameFromList = '';\ntry {\n  const loopData = $('Loop Over Items').first().json;\n  eventUrl = loopData.eventUrl || '';\n  slug = loopData.slug || '';\n  eventNameFromList = loopData.event_name_from_list || '';\n} catch(e) {\n  // Fallback\n  eventUrl = item.eventUrl || '';\n  slug = item.slug || eventUrl.split('/event/')[1]?.replace(/\\/$/, '') || '';\n  eventNameFromList = item.event_name_from_list || '';\n}\n\nconst generateEventId = (website, slug) => {\n  let domain = '';\n  if (website && website.length > 5) {\n    try { domain = website.replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split('/')[0].split('.')[0].toLowerCase().replace(/[^a-z0-9]/g, ''); } catch(e) {}\n  }\n  if (!domain || domain.length < 2) domain = slug.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 25);\n  return `indiaexpomart_${domain}_${Date.now().toString(36)}`.slice(0, 100);\n};\n\nif (!content || content.length < 200) {\n  return [{ json: { event_id: generateEventId('', slug), fair_id: slug, event_name: eventNameFromList, official_website: '', indiaexpomart_url: eventUrl, fair_date: '', fair_status: 'upcoming', venue: 'India Expo Centre & Mart', city: 'Greater Noida', country: 'India', logo: '', has_original_website: false, needs_search: true, emails: '', phones: '', whatsapp: '', linkedin: '', facebook: '', instagram: '', twitter: '', youtube: '', email_count: 0, phone_count: 0, social_count: 0, organizer_name: '', contact_persons: '', error: 'Failed to fetch' }}];\n}\n\n// EXTRACT EVENT NAME - improved patterns\nlet eventName = '';\n// Try markdown H1\nconst h1Match = content.match(/^#\\s+([^\\n]+)/m);\nif (h1Match) {\n  eventName = h1Match[1].trim();\n  // Remove suffix like \"- India Expo Mart\" or \"| IndiaExpoMart\"\n  eventName = eventName.replace(/\\s*[-–|]\\s*(?:India\\s*Expo|IndiaExpo|IEML).*$/i, '').trim();\n}\n// Try title pattern\nif (!eventName || eventName.length < 5) {\n  const titleMatch = content.match(/Title[:\\s]+([^\\n]+)/i);\n  if (titleMatch) eventName = titleMatch[1].trim();\n}\n// Fallback to list name\nif (!eventName || eventName.length < 5) eventName = eventNameFromList;\n// Clean up\neventName = eventName.replace(/\\s*[-–|]\\s*India\\s*Expo.*$/i, '').trim();\nif (eventName.length < 3) eventName = eventNameFromList || slug.replace(/-/g, ' ');\n\n// EXTRACT DATE - improved\nlet fairDate = '';\nconst datePatterns = [\n  /(\\w+\\s+\\d{1,2})\\s*@[^–-]+[–-]\\s*(\\w+\\s+\\d{1,2},?\\s*\\d{4})/i,\n  /(\\w+\\s+\\d{1,2},?\\s*\\d{4})\\s*[-–]\\s*(\\w+\\s+\\d{1,2},?\\s*\\d{4})/i,\n  /(\\d{1,2})\\s*[-–]\\s*(\\d{1,2})\\s+(\\w+)\\s+(\\d{4})/i,\n  /(\\w+)\\s+(\\d{1,2})\\s*[-–]\\s*(\\d{1,2}),?\\s*(\\d{4})/i\n];\nfor (const p of datePatterns) {\n  const m = content.match(p);\n  if (m) {\n    if (m[3] && m[4] && m[1].length <= 2) {\n      fairDate = `${m[3]} ${m[1]}, ${m[4]} - ${m[3]} ${m[2]}, ${m[4]}`;\n    } else if (m[1] && m[2]) {\n      let s = m[1].trim(), e = m[2].trim();\n      const y = e.match(/(\\d{4})/);\n      if (!s.match(/\\d{4}/) && y) s += `, ${y[1]}`;\n      fairDate = `${s} - ${e}`;\n    }\n    break;\n  }\n}\n\n// EXTRACT OFFICIAL WEBSITE - improved\nlet officialWebsite = '';\nconst wsPatterns = [\n  /\\[View Organizer Website\\]\\((https?:\\/\\/[^)]+)\\)/i,\n  /\\[(?:Official\\s+)?Website\\]\\((https?:\\/\\/[^)]+)\\)/i,\n  /\\[Visit Website\\]\\((https?:\\/\\/[^)]+)\\)/i,\n  /Official Website[:\\s]+(https?:\\/\\/[^\\s\\n]+)/i\n];\nfor (const p of wsPatterns) {\n  const m = content.match(p);\n  if (m && m[1]) {\n    const url = m[1].trim();\n    if (!url.includes('indiaexpomart.com') && !url.includes('indiaexpocentre.com')) {\n      officialWebsite = url;\n      break;\n    }\n  }\n}\n\n// EXTRACT ORGANIZER NAME - improved (avoid markdown artifacts)\nlet organizerName = '';\nconst orgPatterns = [\n  /(?:Organiz(?:er|ed by)|Hosted by)[:\\s]+([A-Za-z][A-Za-z0-9\\s&.,'-]+?)(?:\\n|\\[|$)/i,\n  /###\\s*([A-Za-z][A-Za-z0-9\\s&.,'-]+?)\\s*###/\n];\nfor (const p of orgPatterns) {\n  const m = content.match(p);\n  if (m && m[1]) {\n    let name = m[1].trim();\n    // Remove any markdown links\n    name = name.replace(/\\[.*?\\]\\(.*?\\)/g, '').trim();\n    // Remove trailing punctuation\n    name = name.replace(/[:\\s]+$/, '').trim();\n    if (name.length > 3 && name.length < 100 && !name.includes('http')) {\n      organizerName = name;\n      break;\n    }\n  }\n}\n\n// VENUE & CITY\nlet venue = 'India Expo Centre & Mart', city = 'Greater Noida';\nif (/Pragati Maidan/i.test(content)) { venue = 'Pragati Maidan'; city = 'New Delhi'; }\nelse if (/HITEX/i.test(content)) { venue = 'HITEX Exhibition Centre'; city = 'Hyderabad'; }\nelse if (/HICC/i.test(content)) { venue = 'HICC'; city = 'Hyderabad'; }\nelse if (/NESCO/i.test(content)) { venue = 'NESCO'; city = 'Mumbai'; }\nelse if (/BIEC/i.test(content)) { venue = 'BIEC'; city = 'Bangalore'; }\n\n// EMAILS\nconst allEmails = content.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/gi) || [];\nconst emails = [...new Set(allEmails)].filter(e => {\n  const l = e.toLowerCase();\n  return !l.includes('indiaexpomart') && !l.includes('indiaexpocentre') && !l.includes('.png') && !l.includes('.jpg') && !l.includes('example.com') && l.length > 5;\n}).slice(0, 10);\n\n// PHONES\nlet phones = [];\n[/\\+91[\\s.-]?\\d{5}[\\s.-]?\\d{5}/g, /\\+91[\\s.-]?\\d{10}/g, /\\b[6-9]\\d{9}\\b/g].forEach(p => {\n  (content.match(p) || []).forEach(m => {\n    let c = m.replace(/[^\\d+]/g, '');\n    if (/^[6-9]\\d{9}$/.test(c)) c = '+91' + c;\n    else if (/^91[6-9]\\d{9}$/.test(c)) c = '+' + c;\n    if (!phones.includes(c)) phones.push(c);\n  });\n});\nphones = phones.filter(p => p.replace(/\\D/g, '').length >= 10 && !/(\\d)\\1{6}/.test(p)).slice(0, 10);\n\n// SOCIAL MEDIA\nconst extractSocial = (patterns, excludes = []) => {\n  for (const p of patterns) {\n    const matches = content.match(p) || [];\n    for (const u of matches) {\n      if (excludes.some(x => u.toLowerCase().includes(x))) continue;\n      if (['/sharer', '/intent', '/plugins', '/share'].some(x => u.includes(x))) continue;\n      return u.split('?')[0].replace(/[)\\]]+$/, '');\n    }\n  }\n  return '';\n};\nconst linkedin = extractSocial([/https?:\\/\\/(?:www\\.)?linkedin\\.com\\/(?:company|in)\\/[a-zA-Z0-9._-]+/gi]);\nconst facebook = extractSocial([/https?:\\/\\/(?:www\\.)?facebook\\.com\\/[a-zA-Z0-9._-]+/gi], ['sharer', 'login', 'dialog']);\nconst instagram = extractSocial([/https?:\\/\\/(?:www\\.)?instagram\\.com\\/[a-zA-Z0-9._]+/gi], ['/p/', '/reel/', 'accounts']);\nconst twitter = extractSocial([/https?:\\/\\/(?:www\\.)?(?:twitter|x)\\.com\\/[a-zA-Z0-9_]+/gi], ['intent', 'share']);\nconst youtube = extractSocial([/https?:\\/\\/(?:www\\.)?youtube\\.com\\/(?:@|channel\\/|c\\/|user\\/)[a-zA-Z0-9._-]+/gi]);\nlet whatsapp = '';\nconst wa = content.match(/wa\\.me\\/(\\+?\\d{10,15})/i);\nif (wa) { whatsapp = wa[1].replace(/\\D/g, ''); if (whatsapp.length === 10) whatsapp = '91' + whatsapp; }\n\n// LOGO\nlet logo = '';\nconst lg = content.match(/!\\[.*?\\]\\((https?:\\/\\/[^)]+\\.(?:jpg|jpeg|png|gif|webp)[^)]*)/i);\nif (lg) logo = lg[1].split('?')[0];\n\nconst event_id = generateEventId(officialWebsite, slug);\n\nreturn [{ json: {\n  event_id,\n  fair_id: slug,\n  event_name: eventName,\n  official_website: officialWebsite,\n  indiaexpomart_url: eventUrl,\n  fair_date: fairDate,\n  fair_status: 'upcoming',\n  venue,\n  city,\n  country: 'India',\n  logo,\n  has_original_website: !!officialWebsite && officialWebsite.length > 10,\n  needs_search: !officialWebsite || emails.length === 0,\n  emails: emails.join(', '),\n  phones: phones.join(', '),\n  whatsapp,\n  linkedin,\n  facebook,\n  instagram,\n  twitter,\n  youtube,\n  email_count: emails.length,\n  phone_count: phones.length,\n  social_count: [linkedin, facebook, instagram, twitter, youtube].filter(Boolean).length,\n  organizer_name: organizerName,\n  contact_persons: '',\n  error: ''\n}}];"
+      },
+      "id": "13bdfeea-3693-4616-9482-34e3e9d1edfe",
+      "name": "Parse Event Data",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        -112,
+        2208
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "url": "=https://r.jina.ai/{{ $json.official_website }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "jinaAiApi",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "257b2b4b-8fbf-4268-b365-dce97eb8bac9",
+      "name": "Fetch Organizer Site",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        336,
+        1952
+      ],
+      "retryOnFail": true,
+      "typeVersion": 4.2,
+      "credentials": {
+        "jinaAiApi": {
+          "id": "Imm42a958BNKFZVT",
+          "name": "Jina AI account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst content = item.data || item.body || item.text || '';\n\n// Get previous event data\nlet prev = {};\ntry {\n  prev = $('Has Website?1').first().json;\n} catch(e) {\n  try {\n    prev = $('Parse Event Data').first().json;\n  } catch(e2) {\n    prev = item;\n  }\n}\n\nif (!content || content.length < 100) return [{ json: { ...prev } }];\n\n// ===== BLACKLIST: IndiaExpoMart & common platform details =====\nconst blacklistDomains = [\n  'indiaexpomart.com',\n  'indiaexpocentre.com', \n  'ieml.in',\n  'india-expo-mart',\n  'sentry.io',\n  'example.com',\n  'wixpress.com',\n  'w3.org',\n  'schema.org',\n  'googleapis.com',\n  'gstatic.com',\n  'cloudflare.com',\n  'facebook.com/sharer',\n  'twitter.com/intent',\n  'linkedin.com/share'\n];\n\nconst blacklistEmails = [\n  'info@indiaexpomart.com',\n  'contact@indiaexpomart.com',\n  'support@indiaexpomart.com',\n  'booking@indiaexpomart.com',\n  'enquiry@indiaexpomart.com',\n  'info@ieml.in',\n  'noreply@',\n  'no-reply@',\n  'mailer-daemon@',\n  'postmaster@'\n];\n\nconst blacklistPhones = [\n  '+911onal20', // Add known IndiaExpoMart phones here\n  // Add more as you identify them\n];\n\nconst blacklistSocialHandles = [\n  'indiaexpomart',\n  'indiaexpocentre',\n  'ieaboraiml',\n  'india_expo_mart',\n  'india-expo-mart'\n];\n\n// ===== HELPER: Check if value is blacklisted =====\nconst isBlacklisted = (value, type) => {\n  if (!value) return true;\n  const lower = value.toLowerCase();\n  \n  if (type === 'email') {\n    return blacklistEmails.some(b => lower.includes(b.toLowerCase())) ||\n           blacklistDomains.some(d => lower.includes(d));\n  }\n  \n  if (type === 'social') {\n    return blacklistSocialHandles.some(h => lower.includes(h)) ||\n           blacklistDomains.some(d => lower.includes(d));\n  }\n  \n  if (type === 'phone') {\n    return blacklistPhones.includes(value);\n  }\n  \n  return false;\n};\n\n// ===== EXTRACT EMAILS =====\nconst extractEmails = (text) => {\n  const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/gi;\n  const matches = text.match(emailRegex) || [];\n  \n  return [...new Set(matches.map(e => e.toLowerCase()))]\n    .filter(e => {\n      // Basic validation\n      if (e.length < 6 || e.length > 100) return false;\n      \n      // Filter out image files and common invalid patterns\n      if (/\\.(png|jpg|jpeg|gif|svg|webp|ico)$/i.test(e)) return false;\n      \n      // Filter out blacklisted\n      if (isBlacklisted(e, 'email')) return false;\n      \n      // Must have valid TLD\n      const tld = e.split('.').pop();\n      if (tld.length < 2 || tld.length > 10) return false;\n      \n      return true;\n    });\n};\n\n// ===== EXTRACT PHONES =====\nconst extractPhones = (text) => {\n  const phones = new Set();\n  \n  const patterns = [\n    /\\+91[\\s.-]?\\d{5}[\\s.-]?\\d{5}/g,\n    /\\+91[\\s.-]?\\d{10}/g,\n    /\\b0\\d{2,4}[\\s.-]?\\d{6,8}\\b/g,  // Landline with STD\n    /\\b[6-9]\\d{9}\\b/g               // Mobile without country code\n  ];\n  \n  patterns.forEach(pattern => {\n    const matches = text.match(pattern) || [];\n    matches.forEach(match => {\n      let cleaned = match.replace(/[^\\d+]/g, '');\n      \n      // Normalize to +91 format\n      if (/^[6-9]\\d{9}$/.test(cleaned)) {\n        cleaned = '+91' + cleaned;\n      } else if (/^0[6-9]\\d{9}$/.test(cleaned)) {\n        cleaned = '+91' + cleaned.slice(1);\n      } else if (/^91[6-9]\\d{9}$/.test(cleaned)) {\n        cleaned = '+' + cleaned;\n      } else if (/^0\\d{10,11}$/.test(cleaned)) {\n        // Landline - keep as is with 0\n        cleaned = cleaned;\n      }\n      \n      // Validate length\n      const digits = cleaned.replace(/\\D/g, '');\n      if (digits.length >= 10 && digits.length <= 13) {\n        if (!isBlacklisted(cleaned, 'phone')) {\n          phones.add(cleaned);\n        }\n      }\n    });\n  });\n  \n  return [...phones];\n};\n\n// ===== EXTRACT WHATSAPP =====\nconst extractWhatsApp = (text, existing) => {\n  if (existing) return existing;\n  \n  const patterns = [\n    /wa\\.me\\/(\\+?\\d{10,15})/i,\n    /whatsapp\\.com\\/send\\?phone=(\\d{10,15})/i,\n    /api\\.whatsapp\\.com\\/send\\?phone=(\\d{10,15})/i\n  ];\n  \n  for (const pattern of patterns) {\n    const match = text.match(pattern);\n    if (match) {\n      let num = match[1].replace(/\\D/g, '');\n      if (num.length === 10 && /^[6-9]/.test(num)) {\n        num = '91' + num;\n      }\n      if (!isBlacklisted(num, 'phone')) {\n        return num;\n      }\n    }\n  }\n  return '';\n};\n\n// ===== EXTRACT SOCIAL MEDIA =====\nconst extractSocial = (text, existing, patterns, platform) => {\n  if (existing && !isBlacklisted(existing, 'social')) return existing;\n  \n  for (const pattern of patterns) {\n    const matches = text.match(pattern) || [];\n    for (const url of matches) {\n      // Skip share/intent URLs\n      if (/\\/(sharer|intent|share|dialog)\\b/i.test(url)) continue;\n      \n      // Clean URL\n      let clean = url.split('?')[0].replace(/[)\\]'\"]+$/, '').replace(/\\/+$/, '');\n      \n      // Skip if blacklisted\n      if (isBlacklisted(clean, 'social')) continue;\n      \n      // Validate it's not just the platform homepage\n      const pathMatch = clean.match(/\\.(com|in)\\/(.+)/);\n      if (pathMatch && pathMatch[2] && pathMatch[2].length > 1) {\n        return clean;\n      }\n    }\n  }\n  return '';\n};\n\n// ===== RUN EXTRACTIONS =====\nconst validEmails = extractEmails(content);\nconst validPhones = extractPhones(content);\nconst whatsapp = extractWhatsApp(content, prev.whatsapp);\n\nconst linkedin = extractSocial(\n  content, \n  prev.linkedin,\n  [/https?:\\/\\/(?:www\\.)?linkedin\\.com\\/(?:company|in)\\/[a-zA-Z0-9._-]+/gi],\n  'linkedin'\n);\n\nconst facebook = extractSocial(\n  content,\n  prev.facebook,\n  [/https?:\\/\\/(?:www\\.)?facebook\\.com\\/(?!sharer)[a-zA-Z0-9._-]+/gi],\n  'facebook'\n);\n\nconst instagram = extractSocial(\n  content,\n  prev.instagram,\n  [/https?:\\/\\/(?:www\\.)?instagram\\.com\\/[a-zA-Z0-9._]+/gi],\n  'instagram'\n);\n\nconst twitter = extractSocial(\n  content,\n  prev.twitter,\n  [/https?:\\/\\/(?:www\\.)?(?:twitter|x)\\.com\\/(?!intent)[a-zA-Z0-9_]+/gi],\n  'twitter'\n);\n\nconst youtube = extractSocial(\n  content,\n  prev.youtube,\n  [/https?:\\/\\/(?:www\\.)?youtube\\.com\\/(?:@|channel\\/|c\\/|user\\/)[a-zA-Z0-9._-]+/gi],\n  'youtube'\n);\n\n// ===== MERGE WITH PREVIOUS DATA =====\nconst prevEmails = prev.emails ? prev.emails.split(', ').filter(Boolean) : [];\nconst prevPhones = prev.phones ? prev.phones.split(', ').filter(Boolean) : [];\n\n// Filter previous data through blacklist too\nconst cleanPrevEmails = prevEmails.filter(e => !isBlacklisted(e, 'email'));\nconst cleanPrevPhones = prevPhones.filter(p => !isBlacklisted(p, 'phone'));\n\nconst allEmails = [...new Set([...cleanPrevEmails, ...validEmails])];\nconst allPhones = [...new Set([...cleanPrevPhones, ...validPhones])];\n\n// ===== OUTPUT =====\nreturn [{\n  json: {\n    event_id: prev.event_id || '',\n    fair_id: prev.fair_id || '',\n    event_name: prev.event_name || '',\n    official_website: prev.official_website || '',\n    indiaexpomart_url: prev.indiaexpomart_url || '',\n    fair_date: prev.fair_date || '',\n    fair_status: prev.fair_status || 'upcoming',\n    venue: prev.venue || 'India Expo Centre & Mart',\n    city: prev.city || 'Greater Noida',\n    country: prev.country || 'India',\n    logo: prev.logo || '',\n    has_original_website: prev.has_original_website || false,\n    needs_search: allEmails.length === 0 && allPhones.length === 0,\n    emails: allEmails.join(', '),\n    phones: allPhones.join(', '),\n    whatsapp,\n    linkedin,\n    facebook,\n    instagram,\n    twitter,\n    youtube,\n    email_count: allEmails.length,\n    phone_count: allPhones.length,\n    social_count: [linkedin, facebook, instagram, twitter, youtube].filter(Boolean).length,\n    organizer_name: prev.organizer_name || '',\n    contact_persons: prev.contact_persons || '',\n    extraction_source: 'website_scrape',\n    error: ''\n  }\n}];"
+      },
+      "id": "e74637ed-f13d-4d90-9bec-e93f969fdc39",
+      "name": "Extract More Contacts",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        560,
+        1952
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "amount": 1.5
+      },
+      "id": "13287a84-6647-4830-9f5a-3cd9b193ec90",
+      "name": "Wait After Org",
+      "type": "n8n-nodes-base.wait",
+      "position": [
+        784,
+        1952
+      ],
+      "webhookId": "wait-1",
+      "typeVersion": 1.1
+    },
+    {
+      "parameters": {
+        "amount": 1
+      },
+      "id": "0b1cc0c8-d71e-4186-bc5d-e750b8f389d8",
+      "name": "Wait No Website",
+      "type": "n8n-nodes-base.wait",
+      "position": [
+        784,
+        2288
+      ],
+      "webhookId": "wait-2",
+      "typeVersion": 1.1
+    },
+    {
+      "parameters": {
+        "jsCode": "let items = [];\n\ntry { items = items.concat($('Wait After Org').all()); } catch(e) {}\ntry { items = items.concat($('Wait No Website').all()); } catch(e) {}\n\nif (items.length === 0) items = $input.all();\n\nconst results = [];\nfor (const item of items) {\n  const d = item.json;\n  if (d.event_id && d.fair_id) results.push({ json: d });\n}\n\nreturn results.length > 0 ? results : [{ json: { _skip: true } }];"
+      },
+      "id": "34f0fb62-ea35-4be3-b893-4599de7cfd77",
+      "name": "Collect Results",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        1008,
+        2304
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "leftValue": "={{ $json.has_original_website }}",
+              "rightValue": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "5b40850c-50b3-49e0-a70f-5843cbfdd941",
+      "name": "Has Website?1",
+      "type": "n8n-nodes-base.if",
+      "position": [
+        112,
+        2208
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "16Hrj5YFtDjTxFDStcoAarTjqJnEv9An9PLat6gwXU8Q",
+          "cachedResultName": "lead scraper-1"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": 964960558,
+          "cachedResultName": "indiaexpomart"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "fair_id"
+          ],
+          "schema": [
+            {
+              "id": "event_id",
+              "displayName": "event_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "fair_id",
+              "displayName": "fair_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "event_name",
+              "displayName": "event_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "official_website",
+              "displayName": "official_website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "indiaexpomart_url",
+              "displayName": "indiaexpomart_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "fair_date",
+              "displayName": "fair_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "fair_status",
+              "displayName": "fair_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "venue",
+              "displayName": "venue",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "city",
+              "displayName": "city",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "country",
+              "displayName": "country",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "logo",
+              "displayName": "logo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "has_original_website",
+              "displayName": "has_original_website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "needs_search",
+              "displayName": "needs_search",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "emails",
+              "displayName": "emails",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "phones",
+              "displayName": "phones",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "whatsapp",
+              "displayName": "whatsapp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "linkedin",
+              "displayName": "linkedin",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "facebook",
+              "displayName": "facebook",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "instagram",
+              "displayName": "instagram",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "twitter",
+              "displayName": "twitter",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "youtube",
+              "displayName": "youtube",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "email_count",
+              "displayName": "email_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "phone_count",
+              "displayName": "phone_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "social_count",
+              "displayName": "social_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "organizer_name",
+              "displayName": "organizer_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "contact_persons",
+              "displayName": "contact_persons",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "extraction_source",
+              "displayName": "extraction_source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "76b6ce47-910c-4800-a9cf-994d3075fb5f",
+      "name": "Save to Sheets1",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [
+        -336,
+        2016
+      ],
+      "typeVersion": 4.5,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "VZ12jhLOk00TSamu",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate paginated URLs for TradeIndia API\nconst BASE_URL = 'https://api.tradeindia.com/tradeshows/v1/country-listing?country_name=india&limit=30&page=';\nconst START_PAGE = 1;\nconst END_PAGE = 30;\n\nconst urls = [];\nfor (let i = START_PAGE; i <= END_PAGE; i++) {\n  urls.push({ json: { url: `${BASE_URL}${i}`, page: i } });\n}\n\nreturn urls;"
+      },
+      "id": "51acabc3-70e8-4cfc-ae04-c4290c74b09c",
+      "name": "Generate URLs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -784,
+        992
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "df955879-e287-4797-926c-921ebfaee573",
+      "name": "Loop Pages",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -560,
+        992
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Referer",
+              "value": "https://www.tradeindia.com/"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "013b7a6d-5fd2-4e43-99da-450a60779b97",
+      "name": "Fetch API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        -336,
+        992
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "id": "c14457d0-0087-4872-9852-26c4e75b0579",
+      "name": "API Delay",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -112,
+        992
+      ],
+      "webhookId": "fc006239-1b9f-4fca-ace5-ecad49da877c"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Collect all API responses into a single array for processing\n// This node accumulates data as pages are fetched\n\nconst staticData = $getWorkflowStaticData('global');\n\n// Initialize or get existing collected data\nif (!staticData.collectedEvents) {\n  staticData.collectedEvents = [];\n}\n\n// Add current page's data\nconst data = $input.first().json;\nif (data.country_listing?.fair_listing) {\n  staticData.collectedEvents.push(...data.country_listing.fair_listing);\n}\n\n// Just pass through - we'll process all at once when loop is done\nreturn [{ json: { collected: staticData.collectedEvents.length } }];"
+      },
+      "id": "fbf21ea7-be8f-43e3-98f1-5d5845ba2674",
+      "name": "Collect Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        112,
+        1056
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Process ALL collected events at once after loop completes\n// Creates DETERMINISTIC event IDs for deduplication\n\nconst staticData = $getWorkflowStaticData('global');\nconst allFairs = staticData.collectedEvents || [];\n\n// Clear for next run\nstaticData.collectedEvents = [];\n\nconst eventsWithSite = [];\nconst eventsNeedSearch = [];\n\nconst seenFairIds = new Set();\nconst seenWebsites = new Set();\nconst seenNames = new Set();\n\n// Deterministic Event ID Generator\nconst generateEventId = (url, eventName, fairId) => {\n  let domain = 'unknown';\n  if (url) {\n    try {\n      domain = url.replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split('/')[0].split('.')[0].toLowerCase().replace(/[^a-z0-9]/g, '');\n    } catch (e) {}\n  }\n  const nameSlug = (eventName || '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 20);\n  const uniquePart = fairId || nameSlug;\n  return `tradeindia_${domain}_${uniquePart}`.slice(0, 100);\n};\n\nfor (const event of allFairs) {\n  if (!event.fair_name) continue;\n  \n  const website = event.website || '';\n  const cleanWebsite = website.toLowerCase().replace(/\\/+$/, '');\n  const cleanName = (event.fair_name || '').toLowerCase().trim();\n  const fairId = event.fair_id ? String(event.fair_id) : '';\n  \n  // Deduplication\n  if (fairId && seenFairIds.has(fairId)) continue;\n  if (cleanWebsite && seenWebsites.has(cleanWebsite)) continue;\n  if (cleanName && seenNames.has(cleanName)) continue;\n  \n  if (fairId) seenFairIds.add(fairId);\n  if (cleanWebsite) seenWebsites.add(cleanWebsite);\n  if (cleanName) seenNames.add(cleanName);\n  \n  const isTradeIndiaUrl = !website || website.toLowerCase().includes('tradeindia.com');\n  \n  const eventId = generateEventId(isTradeIndiaUrl ? '' : website, event.fair_name, fairId);\n  \n  const eventData = {\n    json: {\n      event_id: eventId,\n      fair_id: fairId,\n      event_name: (event.fair_name || '').slice(0, 500),\n      official_website: isTradeIndiaUrl ? '' : website,\n      tradeindia_page: isTradeIndiaUrl ? website : '',\n      tradeindia_url: event.fair_url || '',\n      fair_date: (event.fair_date || '').slice(0, 100),\n      fair_status: event.fair_status || 'upcoming',\n      venue: (event.venue || '').slice(0, 300),\n      city: (event.city || '').slice(0, 100),\n      country: (event.country || 'India').slice(0, 50),\n      logo: (event.logo_path || '').slice(0, 500),\n      has_original_website: !isTradeIndiaUrl,\n      needs_search: isTradeIndiaUrl,\n      emails: null, phones: null, whatsapp: null,\n      linkedin: null, facebook: null, instagram: null, twitter: null, youtube: null,\n      email_count: 0, phone_count: 0, social_count: 0,\n      error: null\n    }\n  };\n  \n  if (isTradeIndiaUrl) {\n    eventsNeedSearch.push(eventData);\n  } else {\n    eventsWithSite.push(eventData);\n  }\n}\n\nconsole.log(`Events WITH website: ${eventsWithSite.length}`);\nconsole.log(`Events NEEDING search: ${eventsNeedSearch.length}`);\n\nreturn [...eventsWithSite, ...eventsNeedSearch];"
+      },
+      "id": "a24b6cc5-5f4e-478c-a2f8-122e203386cb",
+      "name": "Parse Events",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -336,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "565e4832-f08e-4b9a-9fb2-ea709cea66b8",
+      "name": "Loop Events",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -112,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "check",
+              "leftValue": "={{ $json.official_website }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e5d40d61-4ee7-4292-aada-9f1117b53710",
+      "name": "Has Website?",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        112,
+        576
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.official_website }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+            },
+            {
+              "name": "Accept",
+              "value": "text/html,application/xhtml+xml"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "1a4e4773-59bd-475e-b323-117dd66dbc6d",
+      "name": "Scrape Website",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        336,
+        480
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract contacts from HTML\nconst eventData = $('Loop Events').item.json;\nconst httpResponse = $input.first()?.json || {};\n\nconst html = httpResponse.data || httpResponse.body || (typeof httpResponse === 'string' ? httpResponse : '');\n\nconst isError = !html || html.length < 100 || httpResponse.error || (httpResponse.statusCode >= 400);\n\nif (isError) {\n  return [{json: {...eventData, fair_status: 'error', error: 'Failed to fetch', needs_search: true}}];\n}\n\n// Extract emails\nlet emails = new Set();\nconst emailRx = /[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,6}/gi;\n(html.match(emailRx) || []).forEach(e => emails.add(e.toLowerCase()));\n\nconst badEmail = /example|test@|noreply|cloudflare|\\.png|\\.jpg|google\\.com|facebook\\.com|tradeindia\\.com/i;\nemails = [...emails].filter(e => e.length >= 6 && e.includes('@') && !badEmail.test(e)).slice(0, 10);\n\n// Extract phones\nlet phones = new Set();\nconst phonePatterns = [/\\+91[-.\\s]?[6-9]\\d{9}/g, /\\b[6-9]\\d{9}\\b/g];\nphonePatterns.forEach(rx => (html.match(rx) || []).forEach(p => phones.add(p)));\nphones = [...phones].map(p => {\n  let d = p.replace(/\\D/g, '');\n  if (d.length === 10) return '+91' + d;\n  if (d.length === 12 && d.startsWith('91')) return '+' + d;\n  return null;\n}).filter(Boolean).slice(0, 10);\n\n// Social\nlet whatsapp = null;\nconst waMatch = html.match(/href=[\"'](https?:\\/\\/wa\\.me[^\"']+)[\"']/i);\nif (waMatch) whatsapp = waMatch[1].slice(0, 200);\n\nconst getSocial = (domain) => {\n  const rx = new RegExp(`href=[\"'](https?://(?:www\\\\.)?${domain}/[^\"']+)[\"']`, 'i');\n  const m = html.match(rx);\n  return m ? m[1].slice(0, 200) : null;\n};\n\nreturn [{json: {\n  ...eventData,\n  emails: emails.length > 0 ? emails.join(', ') : null,\n  phones: phones.length > 0 ? phones.join(', ') : null,\n  whatsapp,\n  linkedin: getSocial('linkedin\\\\.com'),\n  facebook: getSocial('facebook\\\\.com'),\n  instagram: getSocial('instagram\\\\.com'),\n  twitter: getSocial('twitter\\\\.com'),\n  youtube: getSocial('youtube\\\\.com'),\n  email_count: emails.length,\n  phone_count: phones.length,\n  social_count: [whatsapp, getSocial('linkedin\\\\.com'), getSocial('facebook\\\\.com')].filter(Boolean).length,\n  needs_search: emails.length === 0 && phones.length === 0,\n  error: null\n}}];"
+      },
+      "id": "e1e2bbfc-025c-4467-890a-f36232c94e96",
+      "name": "Extract Contacts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pass through events without websites\nconst eventData = $('Loop Events').item.json;\nreturn [{json: {...eventData, needs_search: true, error: 'No website'}}];"
+      },
+      "id": "dc4049cc-d964-49dd-bf1f-d3632747adc4",
+      "name": "No Website",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "16Hrj5YFtDjTxFDStcoAarTjqJnEv9An9PLat6gwXU8Q",
+          "cachedResultName": "lead scraper-1"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": 14922149,
+          "cachedResultName": "tradeindia"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "event_id"
+          ],
+          "schema": [
+            {
+              "id": "event_id",
+              "displayName": "event_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "fair_id",
+              "displayName": "fair_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "event_name",
+              "displayName": "event_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "official_website",
+              "displayName": "official_website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "tradeindia_page",
+              "displayName": "tradeindia_page",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "tradeindia_url",
+              "displayName": "tradeindia_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "fair_date",
+              "displayName": "fair_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "fair_status",
+              "displayName": "fair_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "venue",
+              "displayName": "venue",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "city",
+              "displayName": "city",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "country",
+              "displayName": "country",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "logo",
+              "displayName": "logo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "has_original_website",
+              "displayName": "has_original_website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "needs_search",
+              "displayName": "needs_search",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "emails",
+              "displayName": "emails",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "phones",
+              "displayName": "phones",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "whatsapp",
+              "displayName": "whatsapp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "linkedin",
+              "displayName": "linkedin",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "facebook",
+              "displayName": "facebook",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "instagram",
+              "displayName": "instagram",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "twitter",
+              "displayName": "twitter",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "youtube",
+              "displayName": "youtube",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "email_count",
+              "displayName": "email_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "phone_count",
+              "displayName": "phone_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "social_count",
+              "displayName": "social_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "id": "bc93dd2e-1558-4ec3-8af0-4bdb9076dc85",
+      "name": "Save to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        784,
+        576
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "VZ12jhLOk00TSamu",
+          "name": "Google Sheets account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "amount": 1
+      },
+      "id": "88848259-53a9-4ff7-954c-6d269d9acd63",
+      "name": "Delay",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1008,
+        656
+      ],
+      "webhookId": "f1354e6c-ae98-42a2-a7fe-4211cf9283ae"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "a0586e82-53d7-4fb0-9c62-afc060b10bea",
+      "name": "HTTP Get Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        -320,
+        4240
+      ],
+      "typeVersion": 4.2
+    },
+    {
+      "parameters": {
+        "jsCode": "const html = $input.first().json.data || '';\nconst results = [];\nconst seen = new Set();\nconst regex = /f-[a-zA-Z0-9-]+-([0-9]+)-1\\.html/g;\nlet match;\nwhile ((match = regex.exec(html)) !== null) {\n  const link = match[0];\n  const id = match[1];\n  if (!seen.has(id)) {\n    seen.add(id);\n    results.push({ event_url: `https://www.eventseye.com/fairs/${link}` });\n  }\n}\nreturn results.map(r => ({ json: r }));"
+      },
+      "id": "bdd095ad-975f-4c47-8ea1-f34b242f5be5",
+      "name": "Extract Links",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        -96,
+        4240
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {},
+      "id": "5479eeed-a30a-4d2c-bcf3-dc8969c1be58",
+      "name": "Merge Links",
+      "type": "n8n-nodes-base.noOp",
+      "position": [
+        128,
+        4240
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.event_url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "3ef2b79c-235f-4bb9-8a0f-d98647e60c38",
+      "name": "HTTP Get Event",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        -64,
+        4544
+      ],
+      "typeVersion": 4.2
+    },
+    {
+      "parameters": {
+        "jsCode": "const html = $input.first().json.data || '';\nconst url = $input.first().json.event_url || $('Loop Events1').first().json.event_url || '';\n\n// ==================== HELPER FUNCTIONS ====================\nconst clean = (t) => t ? t.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/\\s+/g, ' ').trim() : '';\nconst cleanPhone = (p) => p ? p.replace(/[\\s()\\-\\.]/g, '') : '';\n\n// ==================== FAIR ID FROM URL ====================\nconst idMatch = url.match(/-(\\d+)-1\\.html/);\nconst fair_id = idMatch ? idMatch[1] : '';\n\n// ==================== EVENT NAME ====================\n// From <h1> tag or <title>\nlet event_name = '';\nconst h1Match = html.match(/<h1[^>]*>([^<]+)<\\/h1>/i);\nif (h1Match) {\n  event_name = clean(h1Match[1]);\n} else {\n  const titleMatch = html.match(/<title>([^<]+)<\\/title>/i);\n  if (titleMatch) event_name = clean(titleMatch[1]).split(' - ')[0];\n}\n\n// ==================== DESCRIPTION ====================\n// From meta description or the description cell\nlet description = '';\nconst metaDescMatch = html.match(/name=\"description\"\\s+content=\"([^\"]+)\"/i) ||\n                      html.match(/content=\"([^\"]+)\"\\s+name=\"description\"/i);\nif (metaDescMatch) {\n  // Extract just the description part after the dash\n  const fullDesc = metaDescMatch[1];\n  const dashIdx = fullDesc.indexOf(' - ');\n  description = dashIdx > 0 ? clean(fullDesc.substring(dashIdx + 3)) : clean(fullDesc);\n}\n\n// ==================== RELATED INDUSTRIES ====================\n// From the industry links in the page\nlet industries = '';\nconst indMatches = html.match(/cst1_trade-shows_india_[^\"]+\\.html\"[^>]*>([^<]+)</gi) || [];\nif (indMatches.length > 0) {\n  const indList = indMatches.map(m => {\n    const match = m.match(/>([^<]+)</);\n    return match ? clean(match[1]) : '';\n  }).filter(i => i);\n  industries = [...new Set(indList)].join(', ');\n}\n\n// ==================== AUDIENCE ====================\nlet audience = '';\nconst audMatch = html.match(/Audience[^<]*<\\/(?:h2|th|td|div)>[\\s\\S]*?<(?:td|div)[^>]*>([^<]+)</i) ||\n                 html.match(/title=\"Audience[^\"]*\"[^>]*>[\\s\\S]*?<\\/td>[\\s\\S]*?<td[^>]*>([^<]+)</i);\nif (audMatch) audience = clean(audMatch[1]);\n// Fallback: look for \"Trade Public\" or similar\nif (!audience) {\n  if (html.includes('Trade Public') || html.includes('Trade</td>') && html.includes('Public')) {\n    audience = 'Trade Public';\n  } else if (html.includes('>Trade<')) {\n    audience = 'Trade';\n  } else if (html.includes('>Public<')) {\n    audience = 'Public';\n  }\n}\n\n// ==================== CYCLE / FAIR STATUS ====================\nlet fair_status = '';\nconst cyclePatterns = [\n  /Cycle[^<]*<\\/(?:h2|th|td|div)>[\\s\\S]*?<(?:td|div)[^>]*>([^<]+)</i,\n  /title=\"Cycle[^\"]*\"[^>]*>[\\s\\S]*?<\\/td>[\\s\\S]*?<td[^>]*>([^<]+)</i,\n  /(once a year|twice a year|every \\d+ years?|annual|biennial|unknown)/i\n];\nfor (const p of cyclePatterns) {\n  const m = html.match(p);\n  if (m) { fair_status = clean(m[1]); break; }\n}\n\n// ==================== DATE ====================\nlet fair_date = '';\nconst datePatterns = [\n  /<td[^>]*>([A-Z][a-z]{2,8}\\.?\\s*\\d{1,2}\\s*[-–]\\s*\\d{1,2},?\\s*\\d{4})<\\/td>/i,\n  /(\\d{1,2}\\s*[-–]\\s*\\d{1,2}\\s+[A-Z][a-z]{2,8}\\.?,?\\s*\\d{4})/i,\n  /([A-Z][a-z]{2,8}\\.?\\s*\\d{1,2}\\s*[-–]\\s*\\d{1,2},?\\s*\\d{4})/i,\n  /on\\s+([A-Z][a-z]{2,8}\\.?\\s*\\d{4})/i\n];\nfor (const p of datePatterns) {\n  const m = html.match(p);\n  if (m) { fair_date = clean(m[1]); break; }\n}\n\n// ==================== CITY ====================\nlet city = '';\nconst cityMatch = html.match(/cy1_trade-shows-([a-z-]+)\\.html/i) ||\n                  html.match(/<td[^>]*><a[^>]*>([A-Z][a-z]+)\\s*\\(India\\)<\\/a><\\/td>/i) ||\n                  html.match(/>([A-Z][a-z]+)\\s*\\(India\\)</i);\nif (cityMatch) {\n  city = cityMatch[1].replace(/-/g, ' ').replace(/\\b\\w/g, c => c.toUpperCase());\n}\n\n// ==================== VENUE SECTION ====================\n// Extract the venue block\nconst venueBlockMatch = html.match(/Venue\\(s\\)[\\s\\S]*?(<table[\\s\\S]*?<\\/table>|<div[^>]*class=\"[^\"]*venue[^\"]*\"[\\s\\S]*?<\\/div>)/i) ||\n                        html.match(/Venue\\(s\\)<\\/h2>([\\s\\S]*?)(?:<h2|Organizer)/i);\nconst venueBlock = venueBlockMatch ? venueBlockMatch[1] || venueBlockMatch[0] : '';\n\n// Venue Name - from link\nlet venue = '';\nconst venueNameMatch = html.match(/pl1_trade-shows_[^\"]+\\.html\"[^>]*title=\"[^\"]*:\\s*([^\"(]+)/i) ||\n                       html.match(/pl1_trade-shows_[^\"]+\\.html\"[^>]*>([^<]+)</i) ||\n                       venueBlock.match(/<a[^>]+>([^<]+(?:Centre|Center|Ground|Hall|Complex|Palace|Maidan|Hotel|Expo|Fair)[^<]*)</i);\nif (venueNameMatch) venue = clean(venueNameMatch[1]);\n\n// Venue Address - text lines in venue section (not links, not phones)\nlet venue_address = '';\nconst venueAddrMatch = venueBlock.match(/India<\\/a>[\\s\\S]*?<br\\s*\\/?>\\s*([^<]+(?:<br\\s*\\/?>[\\s\\S]*?)?)\\s*(?:<a|<img|\\+91)/i);\nif (venueAddrMatch) {\n  venue_address = clean(venueAddrMatch[1].replace(/<br\\s*\\/?>/gi, ', '));\n}\n// Alternative: extract address from the venue section text\nif (!venue_address && venueBlock) {\n  const addrLines = venueBlock.split(/<br\\s*\\/?>/i)\n    .map(l => clean(l))\n    .filter(l => l && l.length > 3 && !l.startsWith('+91') && !l.includes('Web Site') && \n                 !l.includes('E-mail') && !l.includes('Google') && !l.includes('hotel') &&\n                 !l.match(/^\\d{10,}/) && !l.includes('maps'));\n  // Skip venue name, take next 3-4 lines\n  const startIdx = addrLines.findIndex(l => l === venue) + 1;\n  venue_address = addrLines.slice(startIdx, startIdx + 4).join(', ');\n}\n\n// Venue Phones - ALL +91 numbers in venue section\nlet venue_phones = [];\nconst vPhoneMatches = venueBlock.match(/\\+91[\\s()\\-0-9]{8,20}/g) || [];\nvPhoneMatches.forEach(p => {\n  const c = cleanPhone(p);\n  if (c.length >= 10 && c.length <= 15 && !venue_phones.includes(c)) {\n    venue_phones.push(c.startsWith('+') ? c : '+' + c);\n  }\n});\n\n// Venue Website - href before \"Web Site\" text in venue section\nlet venue_website = '';\nconst vWebMatch = venueBlock.match(/href=\"([^\"]+)\"[^>]*>\\s*Web Site/i) ||\n                  venueBlock.match(/href=\"([^\"]+)\"[^>]*title=\"[^\"]*http/i);\nif (vWebMatch && !vWebMatch[1].includes('eventseye') && !vWebMatch[1].startsWith('mailto:')) {\n  venue_website = vWebMatch[1];\n}\n\n// Venue Email - mailto: in venue section\nlet venue_email = '';\nconst vEmailMatch = venueBlock.match(/href=\"mailto:([^\"]+)\"[^>]*>\\s*E-mail/i) ||\n                    venueBlock.match(/mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,})/i);\nif (vEmailMatch && vEmailMatch[1].includes('@')) venue_email = vEmailMatch[1];\n\n// ==================== ORGANIZER SECTION ====================\n// Extract organizer block\nconst orgBlockMatch = html.match(/Organizers?\\(s\\)[\\s\\S]*?(<table[\\s\\S]*?<\\/table>|<div[\\s\\S]*?Contact info)/i) ||\n                      html.match(/Organizers?\\(s\\)<\\/h2>([\\s\\S]*?)(?:Contact info|<h2>)/i);\nconst orgBlock = orgBlockMatch ? orgBlockMatch[1] || orgBlockMatch[0] : '';\n\n// Organizer Name - from link to /fairs-organizers/\nlet organizer_name = '';\nconst orgNameMatch = html.match(/fairs-organizers\\/[^\"]+\\.html\"[^>]*>([^<]+)</i) ||\n                     html.match(/fairs-organizers\\/[^\"]+\\.html\"[^>]*title=\"[^\"]*from\\s+([^\"]+)\"/i);\nif (orgNameMatch) organizer_name = clean(orgNameMatch[1]);\n\n// Organizer Address\nlet organizer_address = '';\nif (orgBlock) {\n  // Find text between organizer name and phone numbers\n  const orgAddrMatch = orgBlock.match(/<\\/a>\\s*<br\\s*\\/?>\\s*([\\s\\S]*?)(?:\\+91|<a[^>]*>Web Site)/i);\n  if (orgAddrMatch) {\n    organizer_address = orgAddrMatch[1]\n      .split(/<br\\s*\\/?>/i)\n      .map(l => clean(l))\n      .filter(l => l && l.length > 2 && !l.includes('All events'))\n      .join(', ')\n      .replace(/\\*\\*India\\*\\*/gi, 'India')\n      .replace(/<[^>]+>/g, '');\n  }\n}\n\n// Organizer Phones\nlet organizer_phones = [];\nconst oPhoneMatches = orgBlock.match(/\\+91[\\s()\\-0-9]{8,20}/g) || [];\noPhoneMatches.forEach(p => {\n  const c = cleanPhone(p);\n  if (c.length >= 10 && c.length <= 15 && !organizer_phones.includes(c)) {\n    organizer_phones.push(c.startsWith('+') ? c : '+' + c);\n  }\n});\n\n// Organizer Website\nlet organizer_website = '';\nconst oWebMatch = orgBlock.match(/href=\"([^\"]+)\"[^>]*>\\s*Web Site/i) ||\n                  orgBlock.match(/href=\"(https?:\\/\\/[^\"]+)\"[^>]*title=\"[^\"]*-\\s*http/i);\nif (oWebMatch && !oWebMatch[1].includes('eventseye') && !oWebMatch[1].startsWith('mailto:')) {\n  organizer_website = oWebMatch[1];\n}\n\n// Organizer Email\nlet organizer_email = '';\nconst oEmailMatch = orgBlock.match(/href=\"mailto:([^\"]+)\"[^>]*>\\s*E-mail/i) ||\n                    orgBlock.match(/mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,})/i);\nif (oEmailMatch && oEmailMatch[1].includes('@')) organizer_email = oEmailMatch[1];\n\n// ==================== CONTACT INFO SECTION ====================\nconst contactBlockMatch = html.match(/Contact info[\\s\\S]*?(<table[\\s\\S]*?<\\/table>|<div[\\s\\S]*?Error reporting)/i) ||\n                          html.match(/Contact info[^<]*<\\/h2>([\\s\\S]*?)(?:Error reporting|<h2>)/i);\nconst contactBlock = contactBlockMatch ? contactBlockMatch[1] || contactBlockMatch[0] : '';\n\n// Official Website\nlet official_website = '';\nconst offMatch = contactBlock.match(/href=\"([^\"]+)\"[^>]*>\\s*Official Web Site/i) ||\n                 html.match(/href=\"([^\"]+)\"[^>]*title=\"Go to[^\"]*website\"/i);\nif (offMatch && !offMatch[1].includes('eventseye') && offMatch[1].length > 10 && offMatch[1].startsWith('http')) {\n  official_website = offMatch[1];\n}\n\n// Event Email\nlet event_email = '';\nconst evEmailMatch = contactBlock.match(/href=\"mailto:([^\"]+)\"[^>]*>\\s*Event's E-mail/i) ||\n                     contactBlock.match(/href=\"mailto:([^\"]+)\"[^>]*title=\"mail to/i);\nif (evEmailMatch && evEmailMatch[1].includes('@')) event_email = evEmailMatch[1];\n\n// ==================== LOGO ====================\nlet logo = '';\nconst logoMatch = html.match(/src=\"([^\"]+)\"[^>]*alt=\"logo[^\"]*\"/i) ||\n                  html.match(/src=\"(\\/s\\/[^\"]+\\.(?:gif|jpg|png|webp))\"/i) ||\n                  html.match(/src=\"([^\"]+)\"[^>]*title=\"logo/i);\nif (logoMatch) {\n  logo = logoMatch[1].startsWith('http') ? logoMatch[1] : \n         logoMatch[1].startsWith('/') ? 'https://www.eventseye.com' + logoMatch[1] :\n         'https://www.eventseye.com/' + logoMatch[1];\n}\n\n// ==================== SOCIAL LINKS ====================\n// Filter out share/intent links\nconst filterShare = (u) => {\n  if (!u) return '';\n  if (u.includes('/sharer') || u.includes('/share') || u.includes('intent') || \n      u.includes('status=') || u.includes('?u=')) return '';\n  return u;\n};\n\nconst linkedin = filterShare((html.match(/href=\"([^\"]*linkedin\\.com\\/(?:company|in)\\/[^\"]+)\"/i) || [])[1] || '');\nconst facebook = filterShare((html.match(/href=\"([^\"]*facebook\\.com\\/[^\"]+)\"/i) || [])[1] || '');\nconst instagram = filterShare((html.match(/href=\"([^\"]*instagram\\.com\\/[^\"]+)\"/i) || [])[1] || '');\nconst twitter = filterShare((html.match(/href=\"([^\"]*(?:twitter|x)\\.com\\/[^\"]+)\"/i) || [])[1] || '');\nconst youtube = filterShare((html.match(/href=\"([^\"]*youtube\\.com\\/[^\"]+)\"/i) || [])[1] || '');\nconst whatsapp = (html.match(/wa\\.me\\/(\\d+)/i) || [])[1] || '';\n\n// ==================== AGGREGATE EMAILS & PHONES ====================\nconst allEmails = [...new Set([event_email, organizer_email, venue_email].filter(e => e && e.includes('@')))];\nconst allPhones = [...new Set([...organizer_phones, ...venue_phones].filter(p => p))];\n\n// ==================== EVENT ID ====================\nlet domain = official_website || organizer_website || venue_website || '';\nif (domain) {\n  domain = domain.replace(/https?:\\/\\//, '').split('/')[0].replace('www.', '');\n} else {\n  domain = `eventseye-${fair_id}`;\n}\nconst event_id = domain.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');\n\n// ==================== FINAL OUTPUT ====================\nreturn [{ json: {\n  event_id,\n  fair_id,\n  event_name,\n  official_website,\n  eventseye_page: event_name,\n  eventseye_url: url,\n  fair_date,\n  fair_status,\n  venue,\n  city,\n  country: 'India',\n  logo,\n  has_original_website: (official_website || organizer_website) ? 'Yes' : 'No',\n  needs_search: allEmails.length === 0 ? 'Yes' : 'No',\n  emails: allEmails.join(', '),\n  phones: allPhones.join(', '),\n  whatsapp,\n  linkedin,\n  facebook,\n  instagram,\n  twitter,\n  youtube,\n  email_count: allEmails.length,\n  phone_count: allPhones.length,\n  social_count: [linkedin, facebook, instagram, twitter, youtube, whatsapp].filter(x => x).length,\n  error: '',\n  // Additional fields for reference\n  description,\n  industries,\n  audience,\n  venue_address,\n  venue_phone: venue_phones.join(', '),\n  venue_website,\n  venue_email,\n  organizer_name,\n  organizer_address,\n  organizer_phone: organizer_phones.join(', '),\n  organizer_website,\n  organizer_email,\n  event_email\n}}];"
+      },
+      "id": "364646cc-e173-4388-b004-63a6beb5fdda",
+      "name": "Extract Details",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        128,
+        4432
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "16Hrj5YFtDjTxFDStcoAarTjqJnEv9An9PLat6gwXU8Q"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "eventseye"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "event_id",
+              "displayName": "event_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "fair_id",
+              "displayName": "fair_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "event_name",
+              "displayName": "event_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "official_website",
+              "displayName": "official_website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "eventseye_page",
+              "displayName": "eventseye_page",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "eventseye_url",
+              "displayName": "eventseye_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "fair_date",
+              "displayName": "fair_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "fair_status",
+              "displayName": "fair_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "venue",
+              "displayName": "venue",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "city",
+              "displayName": "city",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "country",
+              "displayName": "country",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "logo",
+              "displayName": "logo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "has_original_website",
+              "displayName": "has_original_website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "needs_search",
+              "displayName": "needs_search",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "emails",
+              "displayName": "emails",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "phones",
+              "displayName": "phones",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "whatsapp",
+              "displayName": "whatsapp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "linkedin",
+              "displayName": "linkedin",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "facebook",
+              "displayName": "facebook",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "instagram",
+              "displayName": "instagram",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "twitter",
+              "displayName": "twitter",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "youtube",
+              "displayName": "youtube",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "email_count",
+              "displayName": "email_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "phone_count",
+              "displayName": "phone_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "social_count",
+              "displayName": "social_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "description",
+              "displayName": "description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "industries",
+              "displayName": "industries",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "audience",
+              "displayName": "audience",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "venue_address",
+              "displayName": "venue_address",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "venue_phone",
+              "displayName": "venue_phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "venue_website",
+              "displayName": "venue_website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "venue_email",
+              "displayName": "venue_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "organizer_name",
+              "displayName": "organizer_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "organizer_address",
+              "displayName": "organizer_address",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "organizer_phone",
+              "displayName": "organizer_phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "organizer_website",
+              "displayName": "organizer_website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "organizer_email",
+              "displayName": "organizer_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "event_email",
+              "displayName": "event_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "3b7db313-2f87-4c57-99d7-78f5927242aa",
+      "name": "Save to Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [
+        576,
+        4512
+      ],
+      "typeVersion": 4.5,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "VZ12jhLOk00TSamu",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        352,
+        4432
+      ],
+      "id": "40166a28-18f0-440b-9e1d-f8b241cd35c7",
+      "name": "Wait",
+      "webhookId": "2f3ca6d3-cec1-483c-9e2c-e87461b82871"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate 10 page URLs\nconst urls = [];\nurls.push({ url: 'https://www.eventseye.com/fairs/c1_trade-shows_india.html' });\nfor (let i = 1; i <= 9; i++) {\n  urls.push({ url: `https://www.eventseye.com/fairs/c1_trade-shows_india_${i}.html` });\n}\nreturn urls.map(item => ({ json: item }));"
+      },
+      "id": "e0872a00-187f-4c22-bf8d-6bcb7836d45e",
+      "name": "Generate URLs1",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        -768,
+        4512
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "b9ca0525-4b12-46b1-8e47-2b42beb8c5e5",
+      "name": "Loop Pages1",
+      "type": "n8n-nodes-base.splitInBatches",
+      "position": [
+        -528,
+        4496
+      ],
+      "typeVersion": 3
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "7e28701f-7091-412a-a787-3e0ab05e1797",
+      "name": "Loop Events1",
+      "type": "n8n-nodes-base.splitInBatches",
+      "position": [
+        -320,
+        4512
+      ],
+      "typeVersion": 3
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Split Out": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request3": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript2": {
+      "main": [
+        [
+          {
+            "node": "Append or update row in sheet1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "http scrape -1": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript6",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript6": {
+      "main": [
+        [
+          {
+            "node": "Split Out",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Code in JavaScript2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items2": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP Request3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "http scrape -1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Listing Page",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Generate URLs",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Generate URLs1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Listing Page": {
+      "main": [
+        [
+          {
+            "node": "Extract Event URLs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Event URLs": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [
+          {
+            "node": "Save to Sheets1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch Event Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Event Page": {
+      "main": [
+        [
+          {
+            "node": "Parse Event Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Event Data": {
+      "main": [
+        [
+          {
+            "node": "Has Website?1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Organizer Site": {
+      "main": [
+        [
+          {
+            "node": "Extract More Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract More Contacts": {
+      "main": [
+        [
+          {
+            "node": "Wait After Org",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait After Org": {
+      "main": [
+        [
+          {
+            "node": "Collect Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait No Website": {
+      "main": [
+        [
+          {
+            "node": "Collect Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Results": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Website?1": {
+      "main": [
+        [
+          {
+            "node": "Fetch Organizer Site",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait No Website",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate URLs": {
+      "main": [
+        [
+          {
+            "node": "Loop Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Pages": {
+      "main": [
+        [
+          {
+            "node": "Parse Events",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch API": {
+      "main": [
+        [
+          {
+            "node": "API Delay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "API Delay": {
+      "main": [
+        [
+          {
+            "node": "Collect Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Data": {
+      "main": [
+        [
+          {
+            "node": "Loop Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Events": {
+      "main": [
+        [
+          {
+            "node": "Loop Events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Events": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Has Website?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Website?": {
+      "main": [
+        [
+          {
+            "node": "Scrape Website",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scrape Website": {
+      "main": [
+        [
+          {
+            "node": "Extract Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Contacts": {
+      "main": [
+        [
+          {
+            "node": "Save to Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No Website": {
+      "main": [
+        [
+          {
+            "node": "Save to Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Sheets": {
+      "main": [
+        [
+          {
+            "node": "Delay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delay": {
+      "main": [
+        [
+          {
+            "node": "Loop Events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Get Page": {
+      "main": [
+        [
+          {
+            "node": "Extract Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Links": {
+      "main": [
+        [
+          {
+            "node": "Merge Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Links": {
+      "main": [
+        [
+          {
+            "node": "Loop Pages1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Get Event": {
+      "main": [
+        [
+          {
+            "node": "Extract Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Details": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Sheet": {
+      "main": [
+        [
+          {
+            "node": "Loop Events1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Save to Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate URLs1": {
+      "main": [
+        [
+          {
+            "node": "Loop Pages1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Pages1": {
+      "main": [
+        [
+          {
+            "node": "Loop Events1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP Get Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Events1": {
+      "main": [
+        [],
+        [
+          {
+            "node": "HTTP Get Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "de69c5a8-82ed-4f85-847e-cbc08b89f2fd",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "a0e42c1d31da8fc890458d25fe306020bf89ef8b90e1e0252fbe295dd492109d"
+  },
+  "id": "QBfiUrOk90AEMvbE",
+  "tags": [
+    {
+      "updatedAt": "2026-01-09T04:45:59.715Z",
+      "createdAt": "2026-01-09T04:45:59.715Z",
+      "id": "J5jJQdoW3QIrJ8fC",
+      "name": "TICKET99"
+    }
+  ]
+}

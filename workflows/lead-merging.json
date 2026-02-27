@@ -1,0 +1,975 @@
+{
+  "name": "lead merging sales",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "6e70c125-8955-497b-aeb1-3da74847785c",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "position": [
+        1984,
+        880
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "id": "d49f8a07-85d2-43bd-bc0d-7625a79b0fac",
+      "name": "Wait 3 Seconds",
+      "type": "n8n-nodes-base.wait",
+      "position": [
+        2224,
+        880
+      ],
+      "webhookId": "wait-3-sec",
+      "typeVersion": 1.1
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1n6pKLr9xqmcInVsZq-EJ6fM3BHoaPMIEMMFTLpRCoxY"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gid=0",
+          "cachedResultName": "Sheet1"
+        },
+        "options": {}
+      },
+      "id": "4980f620-3fab-4f3f-a271-639e3344d48f",
+      "name": "Read Master Queue FIRST",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [
+        2480,
+        688
+      ],
+      "typeVersion": 4.5,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "VZ12jhLOk00TSamu",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "16Hrj5YFtDjTxFDStcoAarTjqJnEv9An9PLat6gwXU8Q"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gid=0",
+          "cachedResultName": "hitex"
+        },
+        "options": {}
+      },
+      "id": "0ba8f7af-e02d-44a3-adca-414e48f2f735",
+      "name": "Read Hitex",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [
+        2480,
+        832
+      ],
+      "typeVersion": 4.5,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "VZ12jhLOk00TSamu",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "16Hrj5YFtDjTxFDStcoAarTjqJnEv9An9PLat6gwXU8Q"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "id",
+          "value": "964960558"
+        },
+        "options": {}
+      },
+      "id": "0a09b90a-427d-4f62-88d9-9a49251bb40c",
+      "name": "Read IndiaExpoMart",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [
+        2480,
+        992
+      ],
+      "typeVersion": 4.5,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "VZ12jhLOk00TSamu",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "16Hrj5YFtDjTxFDStcoAarTjqJnEv9An9PLat6gwXU8Q"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "id",
+          "value": "14922149"
+        },
+        "options": {}
+      },
+      "id": "00020562-7a61-4802-acff-4eb4498d77e2",
+      "name": "Read TradeIndia",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [
+        2480,
+        1280
+      ],
+      "typeVersion": 4.5,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "VZ12jhLOk00TSamu",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "numberInputs": 4
+      },
+      "id": "8a950e13-1764-4e0f-be03-b6989db14dfa",
+      "name": "Merge Sources",
+      "type": "n8n-nodes-base.merge",
+      "position": [
+        2784,
+        1040
+      ],
+      "typeVersion": 3.2
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all().map(i => i.json);\n\nfunction cleanString(str) {\n  if (!str) return '';\n  return String(str).toLowerCase().replace(/[^a-z0-9]/g, '').trim();\n}\n\nfunction getDomain(website) {\n  if (!website) return null;\n  try {\n    let url = String(website).trim().toLowerCase();\n    if (!url.startsWith('http')) url = 'https://' + url;\n    return new URL(url).hostname.replace(/^www\\./, '').split('.')[0];\n  } catch (e) {\n    return null;\n  }\n}\n\nfunction normalizeEventName(name) {\n  if (!name) return '';\n  return String(name).toLowerCase().replace(/\\d{4}/g, '').replace(/\\b(expo|exhibition|fair|show|conference|summit|meet|india|international)\\b/gi, '').replace(/[^a-z]/g, '').slice(0, 20);\n}\n\nfunction getMonthYear(dateStr) {\n  if (!dateStr) return '';\n  return String(dateStr).replace(/[^0-9]/g, '').slice(0, 6);\n}\n\nfunction getPrimaryEmail(emails) {\n  if (!emails) return null;\n  let list = Array.isArray(emails) ? emails.map(e => String(e).trim().toLowerCase()) : String(emails).split(',').map(e => e.trim().toLowerCase());\n  return list.filter(e => e && e.includes('@'))[0] || null;\n}\n\nfunction getPrimaryPhone(phones) {\n  if (!phones) return null;\n  let list = Array.isArray(phones) ? phones.map(p => String(p).replace(/\\D/g, '')) : String(phones).split(',').map(p => p.replace(/\\D/g, ''));\n  return list.filter(p => p.length >= 10)[0] || null;\n}\n\nfunction toStringList(value) {\n  if (!value) return '';\n  if (Array.isArray(value)) return value.join(', ');\n  return String(value);\n}\n\nfunction generateAllKeys(lead) {\n  const keys = new Set();\n  const domain = getDomain(lead.official_website);\n  const eventName = normalizeEventName(lead.event_name);\n  const city = cleanString(lead.city);\n  const venue = cleanString(lead.venue);\n  const monthYear = getMonthYear(lead.fair_date);\n  const email = getPrimaryEmail(lead.emails);\n  const phone = getPrimaryPhone(lead.phones);\n  if (domain && domain.length > 2) keys.add('web_' + domain);\n  if (eventName && city && monthYear) keys.add('evt_' + eventName + '_' + city + '_' + monthYear);\n  if (eventName && venue && venue.length > 2) keys.add('evt_' + eventName + '_' + venue);\n  if (eventName && city) keys.add('evt_' + eventName + '_' + city);\n  if (email) keys.add('email_' + email);\n  if (phone) keys.add('phone_' + phone);\n  return keys;\n}\n\nconst leadGroups = [];\nconst keyToGroupIndex = new Map();\n\nfor (let i = 0; i < items.length; i++) {\n  const lead = items[i];\n  const leadKeys = generateAllKeys(lead);\n  if (leadKeys.size === 0) {\n    leadGroups.push({ leads: [{ ...lead, _index: i }], allKeys: new Set(['unique_' + i]) });\n    continue;\n  }\n  let matchedGroupIndex = null;\n  for (const key of leadKeys) {\n    if (keyToGroupIndex.has(key)) {\n      matchedGroupIndex = keyToGroupIndex.get(key);\n      break;\n    }\n  }\n  if (matchedGroupIndex !== null) {\n    const group = leadGroups[matchedGroupIndex];\n    group.leads.push({ ...lead, _index: i });\n    for (const key of leadKeys) {\n      group.allKeys.add(key);\n      keyToGroupIndex.set(key, matchedGroupIndex);\n    }\n  } else {\n    const newGroupIndex = leadGroups.length;\n    leadGroups.push({ leads: [{ ...lead, _index: i }], allKeys: leadKeys });\n    for (const key of leadKeys) {\n      keyToGroupIndex.set(key, newGroupIndex);\n    }\n  }\n}\n\nconst output = [];\nfor (const group of leadGroups) {\n  const leads = group.leads;\n  const totalCount = leads.length;\n  const sources = [...new Set(leads.map(l => l.source || 'unknown'))];\n  const bestLead = leads.reduce((best, current) => {\n    const getScore = (l) => {\n      const emailStr = toStringList(l.emails);\n      const phoneStr = toStringList(l.phones);\n      return (emailStr.split(',').filter(Boolean).length || 0) * 2 + (phoneStr.split(',').filter(Boolean).length || 0) * 2 + (l.official_website ? 3 : 0) + (l.event_name?.length || 0) / 10;\n    };\n    return getScore(current) > getScore(best) ? current : best;\n  }, leads[0]);\n  const allEmails = [...new Set(leads.flatMap(l => toStringList(l.emails).split(',').map(e => e.trim().toLowerCase()).filter(e => e && e.includes('@'))))];\n  const allPhones = [...new Set(leads.flatMap(l => toStringList(l.phones).split(',').map(p => p.trim()).filter(p => p && p.replace(/\\D/g, '').length >= 10)))];\n  output.push({\n    json: {\n      ...bestLead,\n      emails: allEmails.length > 0 ? allEmails.join(', ') : null,\n      phones: allPhones.length > 0 ? allPhones.join(', ') : null,\n      email_count: allEmails.length,\n      phone_count: allPhones.length,\n      _has_duplicates: totalCount > 1,\n      _total_occurrences: totalCount,\n      _duplicates_removed: totalCount - 1,\n      _unique_sources: sources.join(', '),\n      _source_count: sources.length,\n      _matched_keys: [...group.allKeys].slice(0, 5).join(' | '),\n      _is_cross_source_dupe: sources.length > 1\n    }\n  });\n}\noutput.sort((a, b) => b.json._total_occurrences - a.json._total_occurrences);\nreturn output;"
+      },
+      "id": "d60cb02e-2684-46d2-8c80-d309de7c9c5a",
+      "name": "Dedupe Within Batch",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        3024,
+        1040
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {},
+      "id": "23948443-c3f8-4102-a2ca-44ababe219fe",
+      "name": "Wait For Both Paths",
+      "type": "n8n-nodes-base.merge",
+      "position": [
+        3264,
+        832
+      ],
+      "typeVersion": 3.2
+    },
+    {
+      "parameters": {
+        "jsCode": "const allItems = $input.all().map(i => i.json);\nconst masterQueue = allItems.filter(item => item.client_id);\nconst sourceLeads = allItems.filter(item => !item.client_id);\nconsole.log('Master Queue: ' + masterQueue.length + ' existing leads');\nconsole.log('Source Leads: ' + sourceLeads.length + ' deduplicated leads');\n\nfunction toString(val) {\n  if (!val) return '';\n  if (Array.isArray(val)) return val.filter(Boolean).join(', ');\n  return String(val).trim();\n}\n\nfunction getPrimaryEmail(emails) {\n  if (!emails) return '';\n  const list = String(emails).split(',');\n  const valid = list.map(e => e.trim().toLowerCase()).filter(e => e && e.includes('@') && !e.includes('example.com'));\n  return valid[0] || '';\n}\n\nfunction getPrimaryPhone(phones) {\n  if (!phones) return '';\n  const list = String(phones).split(',');\n  const valid = list.map(p => p.trim()).filter(p => p && p.replace(/\\D/g, '').length >= 10);\n  const phone = valid[0] || '';\n  return phone ? \"'\" + phone : '';\n}\n\nfunction getWhatsApp(whatsapp) {\n  if (!whatsapp) return '';\n  const waStr = String(whatsapp).trim();\n  const waMatch = waStr.match(/wa\\.me\\/(\\d+)/);\n  if (waMatch) return \"'\" + waMatch[1];\n  if (waStr.replace(/\\D/g, '').length >= 10) return \"'\" + waStr.replace(/\\D/g, '');\n  return '';\n}\n\nfunction getDomain(website) {\n  if (!website) return '';\n  try {\n    let url = String(website).trim().toLowerCase();\n    if (!url.startsWith('http')) url = 'https://' + url;\n    return new URL(url).hostname.replace(/^www\\./, '');\n  } catch (e) { return ''; }\n}\n\n// ROBUST DATE PARSER\nfunction parseEventDate(dateStr) {\n  if (!dateStr) return null;\n  const str = String(dateStr).trim();\n  if (!str) return null;\n  \n  let parsed = new Date(str);\n  if (!isNaN(parsed.getTime()) && parsed.getFullYear() > 2020) return parsed;\n  \n  const months = {\n    'jan': 0, 'january': 0, 'feb': 1, 'february': 1, 'mar': 2, 'march': 2,\n    'apr': 3, 'april': 3, 'may': 4, 'jun': 5, 'june': 5, 'jul': 6, 'july': 6,\n    'aug': 7, 'august': 7, 'sep': 8, 'sept': 8, 'september': 8,\n    'oct': 9, 'october': 9, 'nov': 10, 'november': 10, 'dec': 11, 'december': 11\n  };\n  \n  const monthNameMatch = str.match(/(\\d{1,2})?[\\s,]*(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[\\s,]*(\\d{1,2})?[\\s,]*(\\d{4})/i);\n  if (monthNameMatch) {\n    const monthName = monthNameMatch[2].toLowerCase();\n    const month = months[monthName];\n    const day = parseInt(monthNameMatch[1] || monthNameMatch[3]) || 1;\n    const year = parseInt(monthNameMatch[4]);\n    if (month !== undefined && year > 2020) return new Date(year, month, day);\n  }\n  \n  const ddmmyyyy = str.match(/(\\d{1,2})[-\\/](\\d{1,2})[-\\/](\\d{4})/);\n  if (ddmmyyyy) {\n    const day = parseInt(ddmmyyyy[1]);\n    const month = parseInt(ddmmyyyy[2]) - 1;\n    const year = parseInt(ddmmyyyy[3]);\n    if (year > 2020 && month >= 0 && month <= 11) return new Date(year, month, day);\n  }\n  \n  const yyyymmdd = str.match(/(\\d{4})[-\\/](\\d{1,2})[-\\/](\\d{1,2})/);\n  if (yyyymmdd) {\n    const year = parseInt(yyyymmdd[1]);\n    const month = parseInt(yyyymmdd[2]) - 1;\n    const day = parseInt(yyyymmdd[3]);\n    if (year > 2020) return new Date(year, month, day);\n  }\n  \n  const yearMatch = str.match(/20(2[4-9]|30)/);\n  const monthMatch = str.match(/(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)/i);\n  if (yearMatch && monthMatch) {\n    const year = parseInt('20' + yearMatch[1]);\n    const month = months[monthMatch[1].toLowerCase()];\n    return new Date(year, month, 15);\n  }\n  \n  return null;\n}\n\n// ============================================\n// DYNAMIC PRIORITY SCORING\n// ============================================\n// Formula: Score based on exact days until event\n// - Closer event = Higher score\n// - Max score = 500 (event tomorrow)\n// - Min score = 100 (event far away)\n// - Past events = 50 minus days passed\n// ============================================\nfunction calculatePriority(dateStr) {\n  const eventDate = parseEventDate(dateStr);\n  \n  // No date = default score\n  if (!eventDate) {\n    console.log('No date found: ' + dateStr + ' -> Score: 100');\n    return 100;\n  }\n  \n  const now = new Date();\n  const daysUntil = Math.ceil((eventDate - now) / (1000 * 60 * 60 * 24));\n  \n  let score;\n  \n  if (daysUntil < 0) {\n    // PAST EVENT: 50 - (days passed), minimum 10\n    score = Math.max(10, 50 + daysUntil);  // daysUntil is negative\n  } else {\n    // FUTURE EVENT: 500 - (daysUntil * 2), minimum 100\n    score = Math.max(100, 500 - (daysUntil * 2));\n  }\n  \n  console.log('Date: ' + dateStr + ' -> Days: ' + daysUntil + ' -> Score: ' + score);\n  return score;\n}\n\nfunction getName(lead) { return lead.organizer_name || lead.contact_persons || 'Event Organizer'; }\nfunction getCompanyName(lead) { return lead.organizer_name || lead.contact_persons || lead.company || ''; }\nfunction getSource(lead) {\n  if (lead.source && lead.source !== 'unknown') return lead.source;\n  if (lead._unique_sources && lead._unique_sources !== 'unknown') return lead._unique_sources;\n  if (lead.indiaexpomart_url) return 'indiaexpomart';\n  return 'scraped';\n}\nfunction getSourceUrl(lead) { return lead.source_url || lead.indiaexpomart_url || ''; }\n\nconst existingEmails = new Set();\nconst existingDomains = new Set();\nfor (const lead of masterQueue) {\n  if (lead.email) existingEmails.add(String(lead.email).toLowerCase().trim());\n  if (lead.website) {\n    const domain = getDomain(lead.website);\n    if (domain) existingDomains.add(domain);\n  }\n}\n\nlet lastClientId = 0;\nfor (const lead of masterQueue) {\n  if (lead.client_id) {\n    const match = String(lead.client_id).match(/ET-(\\d+)/);\n    if (match) {\n      const num = parseInt(match[1]);\n      if (num > lastClientId) lastClientId = num;\n    }\n  }\n}\n\nconst newLeads = [];\nconst today = new Date().toISOString().split('T')[0];\nconst addedInThisBatch = new Set();\n\nfor (const lead of sourceLeads) {\n  const email = getPrimaryEmail(lead.emails);\n  const domain = getDomain(lead.official_website);\n  if (!email) continue;\n  if (existingEmails.has(email)) continue;\n  if (domain && existingDomains.has(domain)) continue;\n  if (addedInThisBatch.has(email)) continue;\n  addedInThisBatch.add(email);\n  existingEmails.add(email);\n  if (domain) existingDomains.add(domain);\n  lastClientId++;\n  const clientId = 'ET-' + String(lastClientId).padStart(5, '0');\n  \n  // DYNAMIC PRIORITY SCORE\n  const eventDateStr = lead.fair_date || '';\n  const priorityScore = calculatePriority(eventDateStr);\n  \n  newLeads.push({\n    json: {\n      client_id: clientId,\n      email: email,\n      name: getName(lead),\n      event_name: toString(lead.event_name),\n      event_date: toString(lead.fair_date),\n      venue: toString(lead.venue),\n      city: toString(lead.city),\n      country: toString(lead.country) || 'India',\n      company: getCompanyName(lead),\n      phone: getPrimaryPhone(lead.phones),\n      whatsapp: getWhatsApp(lead.whatsapp),\n      website: toString(lead.official_website),\n      source: getSource(lead),\n      source_url: getSourceUrl(lead),\n      added_date: today,\n      sequence_stage: 1,\n      next_send_date: today,\n      last_sent_date: '',\n      status: 'pending',\n      priority_score: priorityScore,\n      emails_sent: 0,\n      reply_received: 'FALSE',\n      reply_date: '',\n      reply_sentiment: '',\n      assigned_to: '',\n      thread_id: '',\n      last_subject: '',\n      notes: '',\n      stage_sent: '',\n      subject: '',\n      config: '',\n      sender_email: '',\n      sender_name: '',\n      body: '',\n      full_body: '',\n      message_id: '',\n      received_at: '',\n      _raw_from: '',\n      lead: '',\n      sentiment: '',\n      summary: '',\n      should_auto_reply: ''\n    }\n  });\n}\nnewLeads.sort((a, b) => b.json.priority_score - a.json.priority_score);\nconsole.log('NEW leads to add: ' + newLeads.length);\nif (newLeads.length === 0) {\n  return [{ json: { _status: 'NO_NEW_LEADS', message: 'All leads already exist', master_queue_count: masterQueue.length, source_leads_checked: sourceLeads.length } }];\n}\nreturn newLeads;"
+      },
+      "id": "ac14167b-3562-4fdd-a2a4-0fd1583a5f73",
+      "name": "Compare & Transform",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        3504,
+        832
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "has-leads",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              },
+              "leftValue": "={{ $json._status }}",
+              "rightValue": "NO_NEW_LEADS"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f201aa20-d75c-41ba-9250-f3cda41481d7",
+      "name": "Has New Leads?",
+      "type": "n8n-nodes-base.if",
+      "position": [
+        3744,
+        832
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "parameters": {
+        "batchSize": 10,
+        "options": {}
+      },
+      "id": "ee34a170-1cf0-4f08-b232-909bac7c4c2e",
+      "name": "Split In Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "position": [
+        3984,
+        736
+      ],
+      "typeVersion": 3
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "id": "70a4b5de-af32-4f9f-8797-99171a9dccec",
+      "name": "Wait 2 Seconds",
+      "type": "n8n-nodes-base.wait",
+      "position": [
+        4224,
+        736
+      ],
+      "webhookId": "wait-2-sec",
+      "typeVersion": 1.1
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1n6pKLr9xqmcInVsZq-EJ6fM3BHoaPMIEMMFTLpRCoxY"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gid=0",
+          "cachedResultName": "Sheet1"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "client_id",
+              "displayName": "client_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "email",
+              "displayName": "email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "event_name",
+              "displayName": "event_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "event_date",
+              "displayName": "event_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "venue",
+              "displayName": "venue",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "city",
+              "displayName": "city",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "country",
+              "displayName": "country",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "company",
+              "displayName": "company",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "phone",
+              "displayName": "phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "whatsapp",
+              "displayName": "whatsapp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "website",
+              "displayName": "website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "source_url",
+              "displayName": "source_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "added_date",
+              "displayName": "added_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "sequence_stage",
+              "displayName": "sequence_stage",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "next_send_date",
+              "displayName": "next_send_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "last_sent_date",
+              "displayName": "last_sent_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "priority_score",
+              "displayName": "priority_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "emails_sent",
+              "displayName": "emails_sent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "reply_received",
+              "displayName": "reply_received",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "reply_date",
+              "displayName": "reply_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "reply_sentiment",
+              "displayName": "reply_sentiment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "assigned_to",
+              "displayName": "assigned_to",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "thread_id",
+              "displayName": "thread_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "last_subject",
+              "displayName": "last_subject",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "notes",
+              "displayName": "notes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "stage_sent",
+              "displayName": "stage_sent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "subject",
+              "displayName": "subject",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "config",
+              "displayName": "config",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "sender_email",
+              "displayName": "sender_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "sender_name",
+              "displayName": "sender_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "body",
+              "displayName": "body",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "full_body",
+              "displayName": "full_body",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "message_id",
+              "displayName": "message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "received_at",
+              "displayName": "received_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "_raw_from",
+              "displayName": "_raw_from",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "lead",
+              "displayName": "lead",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "sentiment",
+              "displayName": "sentiment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "should_auto_reply",
+              "displayName": "should_auto_reply",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "71fcb665-c2bc-48b6-840a-9655a0d7003d",
+      "name": "Append to Master Queue",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [
+        4464,
+        736
+      ],
+      "typeVersion": 4.5,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "VZ12jhLOk00TSamu",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "de226db5-ced3-4d09-a3f4-5589834b3f7d",
+      "name": "No New Leads",
+      "type": "n8n-nodes-base.noOp",
+      "position": [
+        3984,
+        944
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "16Hrj5YFtDjTxFDStcoAarTjqJnEv9An9PLat6gwXU8Q"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 378544808,
+          "mode": "list",
+          "cachedResultName": "eventseye",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/16Hrj5YFtDjTxFDStcoAarTjqJnEv9An9PLat6gwXU8Q/edit#gid=378544808"
+        },
+        "options": {}
+      },
+      "id": "9a078945-3248-4f7e-8a78-7d091ab37b31",
+      "name": "eventseye",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [
+        2480,
+        1136
+      ],
+      "typeVersion": 4.5,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "VZ12jhLOk00TSamu",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Wait 3 Seconds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 3 Seconds": {
+      "main": [
+        [
+          {
+            "node": "Read Master Queue FIRST",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read Hitex",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read IndiaExpoMart",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "eventseye",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read TradeIndia",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Master Queue FIRST": {
+      "main": [
+        [
+          {
+            "node": "Wait For Both Paths",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Hitex": {
+      "main": [
+        [
+          {
+            "node": "Merge Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read IndiaExpoMart": {
+      "main": [
+        [
+          {
+            "node": "Merge Sources",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read TradeIndia": {
+      "main": [
+        [
+          {
+            "node": "Merge Sources",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Merge Sources": {
+      "main": [
+        [
+          {
+            "node": "Dedupe Within Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dedupe Within Batch": {
+      "main": [
+        [
+          {
+            "node": "Wait For Both Paths",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait For Both Paths": {
+      "main": [
+        [
+          {
+            "node": "Compare & Transform",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compare & Transform": {
+      "main": [
+        [
+          {
+            "node": "Has New Leads?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has New Leads?": {
+      "main": [
+        [
+          {
+            "node": "Split In Batches",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No New Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split In Batches": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Wait 2 Seconds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 2 Seconds": {
+      "main": [
+        [
+          {
+            "node": "Append to Master Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append to Master Queue": {
+      "main": [
+        [
+          {
+            "node": "Split In Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "eventseye": {
+      "main": [
+        [
+          {
+            "node": "Merge Sources",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "b670c586-6407-48b4-b4b0-c37d7b91d4e2",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "a0e42c1d31da8fc890458d25fe306020bf89ef8b90e1e0252fbe295dd492109d"
+  },
+  "id": "UVQJXE0Li0X3yy8c",
+  "tags": [
+    {
+      "updatedAt": "2026-01-09T04:45:59.715Z",
+      "createdAt": "2026-01-09T04:45:59.715Z",
+      "id": "J5jJQdoW3QIrJ8fC",
+      "name": "TICKET99"
+    }
+  ]
+}

@@ -1,0 +1,1003 @@
+{
+  "name": "coldmail sender-sales",
+  "nodes": [
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "db8bfa29-20f1-4726-bf68-f5de5309a59d",
+              "name": "sheet_id",
+              "value": "1n6pKLr9xqmcInVsZq-EJ6fM3BHoaPMIEMMFTLpRCoxY",
+              "type": "string"
+            },
+            {
+              "id": "e6729999-47d5-4ee3-b845-7a8c30f5f624",
+              "name": "sheet_name",
+              "value": "Master_Queue",
+              "type": "string"
+            },
+            {
+              "id": "c9f4d46d-002e-4c65-b5e5-4f600e006dfb",
+              "name": "sender_email",
+              "value": "vishnuvardhan@eventtitans.com",
+              "type": "string"
+            },
+            {
+              "id": "fc27225d-3384-4c9f-b700-2e2ad4b56605",
+              "name": "max_emails",
+              "value": 120,
+              "type": "number"
+            },
+            {
+              "id": "9161dd37-5cca-4015-b46c-5302419fe43d",
+              "name": "min_delay_seconds",
+              "value": 180,
+              "type": "number"
+            },
+            {
+              "id": "3134da3a-7aae-4a83-8731-a06a2c690a26",
+              "name": "max_delay_seconds",
+              "value": 300,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "abbf90cc-f8c9-41a2-9331-a68966bf89e1",
+      "name": "Config1",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1824,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "1n6pKLr9xqmcInVsZq-EJ6fM3BHoaPMIEMMFTLpRCoxY",
+          "mode": "list",
+          "cachedResultName": "Master_Queue",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1n6pKLr9xqmcInVsZq-EJ6fM3BHoaPMIEMMFTLpRCoxY/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1n6pKLr9xqmcInVsZq-EJ6fM3BHoaPMIEMMFTLpRCoxY/edit#gid=0"
+        },
+        "options": {}
+      },
+      "id": "e0ddb4a1-aafa-4e08-9309-f99c0e82b5b2",
+      "name": "Read Master_Queue1",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2048,
+        224
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "VZ12jhLOk00TSamu",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get config from first node\nconst configNode = $('Config1').first().json;\nconst maxEmails = configNode.max_emails || 120;\n\n// Get all leads\nconst allLeads = $input.all().map((item, index) => ({\n  ...item.json,\n  row_number: index + 2 // +2 because row 1 is header\n}));\n\n// Today's date\nconst today = new Date();\ntoday.setHours(0, 0, 0, 0);\nconst todayStr = today.toISOString().split('T')[0];\n\n// Status categories\nconst ACTIVE_STATUSES = ['pending', 'in_sequence', '']; // Added empty string for NEW leads\nconst REENGAGEMENT_STATUSES = ['follow_up_later', 'not_interested'];\nconst BLOCKED_STATUSES = ['unsubscribed', 'bounced', 'hot_lead', 'warm_lead', 'completed'];\n\n// Filter leads that need to be emailed today\nconst dueLeads = allLeads.filter(lead => {\n  // Must have email\n  if (!lead.email || lead.email.trim() === '') return false;\n  \n  const status = (lead.status || '').toLowerCase().trim();\n  \n  // Block permanently stopped statuses\n  if (BLOCKED_STATUSES.includes(status)) return false;\n  \n  // Must not have received reply\n  const replyReceived = String(lead.reply_received).toUpperCase();\n  if (replyReceived === 'TRUE') return false;\n  \n  // === NEW LEAD HANDLING ===\n  // If status is empty and next_send_date is empty = brand new lead, include it!\n  const isNewLead = status === '' && (!lead.next_send_date || lead.next_send_date.trim() === '');\n  if (isNewLead) {\n    return true; // New leads are always due for Stage 1\n  }\n  \n  // === EXISTING LEAD HANDLING ===\n  // Check next_send_date for existing leads\n  if (!lead.next_send_date || lead.next_send_date.trim() === '') return false;\n  \n  const nextSend = new Date(lead.next_send_date);\n  nextSend.setHours(0, 0, 0, 0);\n  \n  // Must be due today or earlier\n  if (nextSend > today) return false;\n  \n  // For active statuses: normal sequence rules\n  if (ACTIVE_STATUSES.includes(status)) {\n    const emailsSent = parseInt(lead.emails_sent) || 0;\n    if (emailsSent >= 5) return false;\n    return true;\n  }\n  \n  // For re-engagement statuses: they're due for a new attempt\n  if (REENGAGEMENT_STATUSES.includes(status)) {\n    return true;\n  }\n  \n  return false;\n});\n\n// Calculate priority for each lead\nconst scoredLeads = dueLeads.map(lead => {\n  let priority = parseInt(lead.priority_score) || 100;\n  const stage = parseInt(lead.sequence_stage) || 1;\n  const status = (lead.status || '').toLowerCase().trim();\n  \n  // Check if this is a re-engagement lead\n  const isReengagement = REENGAGEMENT_STATUSES.includes(status);\n  \n  // Check if new lead (no status, no emails sent)\n  const isNewLead = status === '' && (!lead.emails_sent || parseInt(lead.emails_sent) === 0);\n  \n  if (isReengagement) {\n    priority = 500;\n    if (status === 'follow_up_later') priority += 100;\n  } else if (isNewLead) {\n    // New leads get base priority (will be boosted by event date)\n    priority = 100;\n  } else if (stage >= 2) {\n    // Active sequence follow-ups get highest priority\n    priority = 1000 + ((6 - stage) * 100);\n  }\n  \n  // Event date proximity bonus\n  if (lead.event_date && lead.event_date.trim() !== '') {\n    try {\n      const eventDate = new Date(lead.event_date);\n      const now = new Date();\n      const daysUntil = Math.ceil((eventDate - now) / (1000 * 60 * 60 * 24));\n      \n      if (daysUntil > 0 && daysUntil <= 7) priority += 400;\n      else if (daysUntil > 7 && daysUntil <= 14) priority += 300;\n      else if (daysUntil > 14 && daysUntil <= 30) priority += 200;\n      else if (daysUntil > 30 && daysUntil <= 60) priority += 100;\n    } catch(e) {}\n  }\n  \n  return {\n    ...lead,\n    calculated_priority: priority,\n    is_reengagement: isReengagement,\n    is_new_lead: isNewLead,\n    original_status: status,\n    sequence_stage: stage, // Ensure stage is set (default 1 for new leads)\n    config: configNode\n  };\n});\n\n// Sort by priority (highest first)\nscoredLeads.sort((a, b) => b.calculated_priority - a.calculated_priority);\n\n// Limit to max emails per day\nconst leadsToEmail = scoredLeads.slice(0, maxEmails);\n\n// Log summary\nconst newCount = leadsToEmail.filter(l => l.is_new_lead).length;\nconst activeCount = leadsToEmail.filter(l => !l.is_reengagement && !l.is_new_lead).length;\nconst reengageCount = leadsToEmail.filter(l => l.is_reengagement).length;\nconsole.log(`Found ${dueLeads.length} due leads. Sending: ${newCount} new + ${activeCount} active + ${reengageCount} re-engagement = ${leadsToEmail.length} total`);\n\nreturn leadsToEmail.map(lead => ({ json: lead }));"
+      },
+      "id": "74416f85-3554-40d2-9384-e0c9f5c25f78",
+      "name": "Filter & Prioritize Leads1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2272,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has-leads",
+              "leftValue": "={{ $input.all().length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "41f8d6ad-38a8-49dd-af73-a8d481de993d",
+      "name": "Has Leads?1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2496,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "6825033d-2713-4032-b89b-34c3a324819c",
+      "name": "Loop Each Lead1",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2720,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare email context for AI\nconst lead = $input.item.json;\nconst stage = parseInt(lead.sequence_stage) || 1;\nconst firstName = (lead.name || 'there').split(' ')[0];\n\n// Parse event start date from various formats\nfunction parseEventStartDate(dateStr) {\n  if (!dateStr || dateStr.trim() === '') return null;\n  \n  const str = dateStr.trim();\n  \n  // Month name mapping\n  const months = {\n    'jan': 0, 'january': 0, 'feb': 1, 'february': 1, 'mar': 2, 'march': 2,\n    'apr': 3, 'april': 3, 'may': 4, 'jun': 5, 'june': 5,\n    'jul': 6, 'july': 6, 'aug': 7, 'august': 7, 'sep': 8, 'sept': 8, 'september': 8,\n    'oct': 9, 'october': 9, 'nov': 10, 'november': 10, 'dec': 11, 'december': 11\n  };\n  \n  function monthToNum(m) {\n    return months[m.toLowerCase().replace('.', '')] ?? null;\n  }\n  \n  // Take only the start part (before \" - \")\n  const startPart = str.split(' - ')[0].trim();\n  \n  // Format: \"Fri, 16 Jan, 2026\" or \"Thu, 08 Jan, 2026\"\n  const fmt1 = startPart.match(/^\\w+,\\s+(\\d{1,2})\\s+(\\w+),?\\s+(\\d{4})$/);\n  if (fmt1) {\n    const m = monthToNum(fmt1[2]);\n    if (m !== null) return new Date(parseInt(fmt1[3]), m, parseInt(fmt1[1]));\n  }\n  \n  // Format: \"26 Jan 2026\" or \"10 Apr 2026\"\n  const fmt2 = startPart.match(/^(\\d{1,2})\\s+(\\w+)\\s+(\\d{4})$/);\n  if (fmt2) {\n    const m = monthToNum(fmt2[2]);\n    if (m !== null) return new Date(parseInt(fmt2[3]), m, parseInt(fmt2[1]));\n  }\n  \n  // Format: \"July 10, 2026\" or \"March 23, 2026\"\n  const fmt3 = startPart.match(/^(\\w+)\\s+(\\d{1,2}),?\\s+(\\d{4})$/);\n  if (fmt3) {\n    const m = monthToNum(fmt3[1]);\n    if (m !== null) return new Date(parseInt(fmt3[3]), m, parseInt(fmt3[2]));\n  }\n  \n  // Format: \"Feb. 03 - 06, 2026\" or \"March 23 - 25, 2026\" or \"April 21 - 22, 2026\"\n  const fmt4 = str.match(/^(\\w+\\.?)\\s+(\\d{1,2})\\s*-\\s*\\d{1,2},?\\s+(\\d{4})$/);\n  if (fmt4) {\n    const m = monthToNum(fmt4[1]);\n    if (m !== null) return new Date(parseInt(fmt4[3]), m, parseInt(fmt4[2]));\n  }\n  \n  // Format: \"Feb. 2026\" or \"March 2026\" or \"July 2026\" (month only)\n  const fmt5 = str.match(/^(\\w+\\.?)\\s+(\\d{4})$/);\n  if (fmt5) {\n    const m = monthToNum(fmt5[1]);\n    if (m !== null) return new Date(parseInt(fmt5[2]), m, 1);\n  }\n  \n  // Format: \"Jan. 08 - 11, 2026\" (with period)\n  const fmt6 = str.match(/^(\\w+)\\.\\s+(\\d{1,2})\\s*-\\s*\\d{1,2},?\\s+(\\d{4})$/);\n  if (fmt6) {\n    const m = monthToNum(fmt6[1]);\n    if (m !== null) return new Date(parseInt(fmt6[3]), m, parseInt(fmt6[2]));\n  }\n  \n  // Format: \"EXPO 2026\" or just a year - skip\n  const fmt7 = str.match(/^\\d{4}$/);\n  if (fmt7) return null;\n  \n  // Fallback: try native parsing\n  const fallback = new Date(startPart);\n  if (!isNaN(fallback.getTime())) return fallback;\n  \n  return null;\n}\n\n// Calculate days until event\nlet daysUntilEvent = null;\nconst eventStartDate = parseEventStartDate(lead.event_date);\nif (eventStartDate) {\n  const now = new Date();\n  now.setHours(0, 0, 0, 0);\n  daysUntilEvent = Math.ceil((eventStartDate - now) / (1000 * 60 * 60 * 24));\n}\n\nreturn [{\n  json: {\n    client_id: lead.client_id,\n    email: lead.email,\n    name: lead.name,\n    first_name: firstName,\n    event_name: lead.event_name || 'your event',\n    event_date: lead.event_date || '',\n    venue: lead.venue || '',\n    city: lead.city || '',\n    company: lead.company || '',\n    phone: lead.phone || '',\n    sequence_stage: stage,\n    days_until_event: daysUntilEvent,\n    row_number: lead.row_number,\n    config: lead.config,\n    \n    // Re-engagement fields\n    is_reengagement: lead.is_reengagement || false,\n    original_status: lead.original_status || '',\n    \n    // Required for Calculate Next Send Date\n    emails_sent: lead.emails_sent || 0,\n    stage_sent: lead.stage_sent || ''\n  }\n}];"
+      },
+      "id": "d40c09fa-451a-4307-9f0b-b46ce8e00d46",
+      "name": "Prepare Email Context1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2944,
+        48
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.api_body }}",
+        "options": {}
+      },
+      "id": "90983f86-4d18-4187-bb64-425a0e720875",
+      "name": "AI Generate Email1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3600,
+        48
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "z5KcJIl2EwjbBJg9",
+          "name": "Anthropic account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI response\nconst response = $input.item.json;\nconst context = $('Prepare Email Context1').first().json;\nlet emailData;\ntry {\n  const aiText = response.content[0].text;\n  const cleaned = aiText\n    .replace(/```json\\n?/g, '')\n    .replace(/```\\n?/g, '')\n    .trim();\n  \n  emailData = JSON.parse(cleaned);\n  \n  if (!emailData.subject || !emailData.body) {\n    throw new Error('Missing subject or body');\n  }\n  \n} catch(e) {\n  const stage = context.sequence_stage;\n  const eventName = context.event_name || 'your event';\n  const city = context.city || '';\n  const venue = context.venue || '';\n  \n  const venueText = venue ? ` at ${venue}` : '';\n  const cityText = city ? ` in ${city}` : '';\n\n  const fallbacks = {\n    1: {\n      subject: `${eventName}${venueText} | Registration`,\n      body: `Hi there,\\n\\n${eventName}${venueText}${cityText} - looks like a great event. Kudos on putting this together.\\n\\nI am Sreeja from EventTitans. We support exhibitions with on-site check-in and QR registration across India.\\n\\nIs the registration setup sorted for this one or still being planned?\\n\\nBest regards,\\nSreeja\\nEventTitans`\n    },\n    2: {\n      subject: `Re: ${eventName}`,\n      body: `Hi there,\\n\\nFollowing up on my earlier note about ${eventName}${venueText} - impressive event you are putting together.\\n\\nWhat has been working well for similar exhibitions is our 0% platform fee structure with no hidden charges for attendees.\\n\\nIs this something you already have in place?\\n\\nBest regards,\\nSreeja\\nEventTitans`\n    },\n    3: {\n      subject: `${eventName}${venueText} | Entry Setup`,\n      body: `Hi there,\\n\\n${eventName}${venueText} - really well organized. Great work on this.\\n\\nWe supported a similar exhibition recently with 3000+ attendees. On-spot badge printing and POS at the gate handled cash, card, and UPI entries running smoothly throughout.\\n\\nWould something like that be useful for ${eventName}?\\n\\nBest regards,\\nSreeja\\nEventTitans`\n    },\n    4: {\n      subject: `${eventName} - Registration`,\n      body: `Hi there,\\n\\n${eventName}${venueText}${cityText} - impressive event. Can tell a lot of planning has gone into this.\\n\\nWe have supported 50+ exhibitions across India at venues like HITEX, HICC, and BEC. Organizers get full data ownership with complete attendee insights and exports.\\n\\nIf ${eventName} could use registration and check-in support, happy to do a 15 min walkthrough.\\n\\nWorth a conversation?\\n\\nBest regards,\\nSreeja\\nEventTitans`\n    },\n    5: {\n      subject: `${eventName} - Last One`,\n      body: `Hi there,\\n\\nLast email from me on this. We are heading into a busy stretch with upcoming exhibitions.\\n\\nOur recent events have been running really well - fast settlements within 3 days and on-ground venue support at every event.\\n\\nIf ${eventName}${venueText} could use that kind of support, happy to chat while we still have availability.\\n\\nEither way - wishing you a great event.\\n\\nBest regards,\\nSreeja\\nEventTitans`\n    }\n  };\n  \n  emailData = fallbacks[stage] || fallbacks[1];\n}\n\nreturn [{\n  json: {\n    subject: emailData.subject,\n    body: emailData.body,\n    client_id: context.client_id,\n    email: context.email,\n    name: context.name,\n    first_name: context.first_name,\n    event_name: context.event_name,\n    sequence_stage: context.sequence_stage,\n    row_number: context.row_number,\n    config: context.config\n  }\n}];"
+      },
+      "id": "e493ee97-7cc6-4caa-a622-e7fb9b271078",
+      "name": "Parse AI Response1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3824,
+        48
+      ],
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.email }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.body }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "33f9eae4-ec2a-4367-8709-282367f30668",
+      "name": "Send Email (Gmail)1",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4048,
+        64
+      ],
+      "webhookId": "d369e7ad-7a4a-4fbf-981f-635396e7e683",
+      "alwaysOutputData": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "2ZlOYexjhEYghevn",
+          "name": "sreeja mail api"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Calculate next send date and prepare update data\nconst emailData = $('Parse AI Response1').first().json;\nconst context = $('Prepare Email Context1').first().json;\nconst gmailResponse = $input.item.json;\nconst currentStage = parseInt(emailData.sequence_stage) || 1;\nconst isReengagement = context.is_reengagement || false;\n\n// Sequence gaps (days between emails)\nconst gaps = {\n  1: 3,\n  2: 4,\n  3: 7,\n  4: 7\n};\n\nlet nextSendDate = '';\nlet newStatus = 'in_sequence';\nlet newStage = currentStage + 1;\nlet emailsSent = (parseInt(context.emails_sent) || 0) + 1;\n\n// Build stage_sent history (with duplicate prevention)\nconst existingStageSent = String(context.stage_sent || '');\nconst newStageEntry = isReengagement ? 'RE' : String(currentStage);\nconst stages = existingStageSent ? existingStageSent.split(',') : [];\nconst lastStage = stages[stages.length - 1];\nconst stageSent = (lastStage === newStageEntry) \n  ? existingStageSent \n  : (existingStageSent ? existingStageSent + ',' + newStageEntry : newStageEntry);\n\n// Handle re-engagement emails differently\nif (isReengagement) {\n  newStatus = 'in_sequence';\n  newStage = 2;\n  \n  const next = new Date();\n  next.setDate(next.getDate() + 3);\n  \n  const day = next.getDay();\n  if (day === 0) next.setDate(next.getDate() + 1);\n  if (day === 6) next.setDate(next.getDate() + 2);\n  \n  nextSendDate = next.toISOString().split('T')[0];\n  \n} else {\n  if (currentStage < 5) {\n    const gap = gaps[currentStage] || 3;\n    const next = new Date();\n    next.setDate(next.getDate() + gap);\n    \n    const day = next.getDay();\n    if (day === 0) next.setDate(next.getDate() + 1);\n    if (day === 6) next.setDate(next.getDate() + 2);\n    \n    nextSendDate = next.toISOString().split('T')[0];\n  } else {\n    newStatus = 'completed';\n  }\n}\n\nconst now = new Date().toISOString();\n\nconst updateData = {\n  client_id: emailData.client_id,\n  sequence_stage: newStage,\n  next_send_date: nextSendDate,\n  last_sent_date: now,\n  status: newStatus,\n  emails_sent: emailsSent,\n  last_subject: emailData.subject,\n  thread_id: gmailResponse.threadId || '',\n  row_number: emailData.row_number,\n  email: emailData.email,\n  name: emailData.name,\n  event_name: emailData.event_name,\n  stage_sent: stageSent,\n  subject: emailData.subject,\n  config: emailData.config,\n  reply_received: isReengagement ? '' : undefined,\n  reply_sentiment: isReengagement ? '' : undefined,\n  reply_summary: isReengagement ? '' : undefined\n};\n\nreturn [{ json: updateData }];"
+      },
+      "id": "c173955d-55b6-4762-ad3a-5680e8962d94",
+      "name": "Calculate Next Send Date1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4272,
+        48
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "1n6pKLr9xqmcInVsZq-EJ6fM3BHoaPMIEMMFTLpRCoxY",
+          "mode": "list",
+          "cachedResultName": "Master_Queue",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1n6pKLr9xqmcInVsZq-EJ6fM3BHoaPMIEMMFTLpRCoxY/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1n6pKLr9xqmcInVsZq-EJ6fM3BHoaPMIEMMFTLpRCoxY/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "email"
+          ],
+          "schema": [
+            {
+              "id": "client_id",
+              "displayName": "client_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "email",
+              "displayName": "email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event_name",
+              "displayName": "event_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event_date",
+              "displayName": "event_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "venue",
+              "displayName": "venue",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "city",
+              "displayName": "city",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "country",
+              "displayName": "country",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "company",
+              "displayName": "company",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "phone",
+              "displayName": "phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "whatsapp",
+              "displayName": "whatsapp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "website",
+              "displayName": "website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source_url",
+              "displayName": "source_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "added_date",
+              "displayName": "added_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sequence_stage",
+              "displayName": "sequence_stage",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "next_send_date",
+              "displayName": "next_send_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "last_sent_date",
+              "displayName": "last_sent_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "priority_score",
+              "displayName": "priority_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "emails_sent",
+              "displayName": "emails_sent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reply_received",
+              "displayName": "reply_received",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reply_date",
+              "displayName": "reply_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reply_sentiment",
+              "displayName": "reply_sentiment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "assigned_to",
+              "displayName": "assigned_to",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "thread_id",
+              "displayName": "thread_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "last_subject",
+              "displayName": "last_subject",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "notes",
+              "displayName": "notes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "stage_sent",
+              "displayName": "stage_sent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "subject",
+              "displayName": "subject",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "config",
+              "displayName": "config",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "sender_email",
+              "displayName": "sender_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "sender_name",
+              "displayName": "sender_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "body",
+              "displayName": "body",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "full_body",
+              "displayName": "full_body",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "message_id",
+              "displayName": "message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "received_at",
+              "displayName": "received_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "_raw_from",
+              "displayName": "_raw_from",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "lead",
+              "displayName": "lead",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "sentiment",
+              "displayName": "sentiment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "should_auto_reply",
+              "displayName": "should_auto_reply",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "1823a097-6478-4db1-ab39-2ee606e31e96",
+      "name": "Update Master_Queue1",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4496,
+        48
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "VZ12jhLOk00TSamu",
+          "name": "Google Sheets account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Random delay between 3-5 minutes\nconst config = $input.item.json.config || {};\nconst minDelay = config.min_delay_seconds || 180;\nconst maxDelay = config.max_delay_seconds || 300;\n\nconst delaySeconds = Math.floor(Math.random() * (maxDelay - minDelay + 1)) + minDelay;\n\nconsole.log(`Waiting ${delaySeconds} seconds before next email...`);\n\nreturn [{ json: { delay: delaySeconds, ...$input.item.json } }];"
+      },
+      "id": "29ebb814-4c76-4b3c-9649-c122c0c9e510",
+      "name": "Calculate Random Delay1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4720,
+        48
+      ]
+    },
+    {
+      "parameters": {
+        "amount": "={{ $json.delay }}"
+      },
+      "id": "386ab632-2a7b-4a17-a52d-e880b8f699a5",
+      "name": "Wait (Human Delay)1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        4944,
+        128
+      ],
+      "webhookId": "9d054b07-2a80-4694-9aca-bee6907530c9"
+    },
+    {
+      "parameters": {},
+      "id": "1406a9e0-a66f-49d1-96d8-e382d2b35333",
+      "name": "No Leads to Email1",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2720,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 10 * * 1-5"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        1600,
+        224
+      ],
+      "id": "520fd0b9-6aae-4e78-b29e-4c811a2f4bbd",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $input.item.json;\nconst stage = parseInt(lead.sequence_stage) || 1;\nconst isReengagement = lead.is_reengagement || false;\n\nconst rules = `You are Sreeja from EventTitans, providing ticketing, check-in, and event operations systems for exhibitions across India.\n\nRULES:\n- Positive tone only. No problems, failures, queues, frustration, negatives. Focus on GAIN.\n- Re-read output. Rephrase any negative as positive.\n- Genuine praise about their event in opening.\n- Proper grammar, capitalization, punctuation. Event names in Title Case. Short paragraphs with blank lines. No links, no emojis.\n- [FIXED] = use exactly. [W] = write fresh original words.\n- Use ALL lead data (event name, venue, city, event month/year) naturally across email.\n- Use the EXACT features assigned by F1, F2, F3 in user message. Each must be DIFFERENT.\n- SELF-CHECK: Before output, verify 2+ different features used. If not, rewrite.\n- VARIETY: Vary structure, feature order, opening angle, closing question.\n- FACTS ONLY: Never invent stats/percentages/numbers.\n- PAST WORK: Never name event type/industry. Say \"a recent exhibition\" or \"a large-format event\". Never mirror recipient's niche.\n- Soft authority: \"What has been working well...\", \"Organizers usually prefer...\", \"We have been supporting similar-scale exhibitions...\", \"We have worked with events like yours...\"\n- Stay within word count.\n\nFORMAT [MANDATORY - NEVER SKIP]: Start with \"Hi there,\" | End with \"Best regards,\\\\nSreeja\\\\nEventTitans\". Word count excludes greeting and sign-off.\nGREETING: Never Hello/Hey/Dear/Sir/Madam. Never guess name.\nBANNED: quick question, genuinely curious, hope this helps, id love to, reaching out, touch base, I came across, I noticed, chaos, frustration, firefighting, headaches, bad, terrible, mess, disaster, struggle, miss out, fail, problem, Tickets99\nOUTPUT: ONLY valid JSON: {\"subject\":\"...\",\"body\":\"...\"}`;\n\nconst stageInstructions = {\n  1: `S1 - FIRST CONTACT (40-55 words)\nP1: [W] Event+venue+city+month, praise → [FIXED] I am Sreeja from EventTitans. [W] F1 and F2, across India → [W] Question about registration/check-in\nP2: [W] Event+city+month, praise scale → [FIXED] I am Sreeja from EventTitans. [W] F1 sentence. Then F2 as added benefit, across India → [W] Question about entry plan\nSubject: \"[Event Name] at [Venue]\" or \"[Event Name] | Registration\"\nREMINDER: End with Best regards, / Sreeja / EventTitans`,\n\n  2: `S2 - FOLLOW UP (35-50 words)\nP1: [W] Ref prev email+event+venue/city/month, praise → [W] Mention working with similar exhibitions. Insight using F1. Then F2 in same/next sentence → [W] Question about their setup\nP2: [W] Insight using F1, mention event naturally → [W] F2 as second benefit, ref venue/city → [W] Ref prev email briefly, ask if worth a conversation\nP3: [W] Ref prev email+praise → [W] F1 and F2 together as what similar-scale organizers prefer → [W] Ask if right person for registrations or connect with someone else\nSubject: \"Re: [Event Name]\" or \"[Event Name] - Registration Update\"\nREMINDER: End with Best regards, / Sreeja / EventTitans`,\n\n  3: `S3 - SUCCESS STORY (50-65 words)\nP1: [W] Event+month+praise → [W] Story about a recent exhibition with attendee numbers (2800+/3000+/5000), F1 in action → [W] F2 in same story, what organizer gained → [W] Question connecting to their event\nP2: [W] Event+venue+month, praise scale → [W] Story with numbers, F1 and F2 together → [W] Organizer result, weave venue/city → [W] Would similar setup work for them\nP3: [W] Praise+event+month → [W] Organizer outcome, then F1 made it possible → [W] F2 as another element, include numbers → [W] Question if their event could use this\nSubject: \"[Event Name] at [Venue]\" or \"[Event Name] | Entry Setup\"\nREMINDER: End with Best regards, / Sreeja / EventTitans`,\n\n  4: `S4 - CREDIBILITY + OFFER (50-65 words)\nP1: [W] Event+month+praise → [W] F1, ref HITEX/HICC/BEC → [W] F2, what organizers gain → [W] Offer 15 min walkthrough → [W] Short closing question\nP2: [W] Event+venue+month, praise → [W] F1 and F2 together showing scale (never name event type) → [W] F3 completing experience → [W] Walkthrough or ask if right person for registrations\nP3: [W] Praise+event+city+month → [W] F2 or F3 as what organizers value most → [W] F1 as proof → [W] 15 min walkthrough, worth a conversation?\nSubject: \"[Event Name]\" or \"[Event Name] - Registration\"\nREMINDER: End with Best regards, / Sreeja / EventTitans`,\n\n  5: `S5 - FINAL CLOSE (50-65 words)\nP1: [W] Wrapping up/last email, busy, event+month → [W] Results with F1 → [W] F2 showing breadth → [W] Chat offer, limited availability → [W] Warm wish\nP2: [W] Last email, busy stretch, event → [W] F1 and F2 together → [W] F3 as backbone, venue/city → [W] Soft offer, warm close\nP3: [W] Closing loop, getting booked, event+month → [W] F2 on-ground capability → [W] F1 financial benefit → [W] Connect now or all the best\nSubject: \"[Event Name] - Last One\" or \"Closing the Loop\"`\n};\n\nconst reengInstruction = `RE-ENGAGEMENT (35-45 words)\nIf status is \"follow_up_later\":\nP1: [W] Time passed, warm → [W] F1 with numbers → [W] F2 development → [W] Timing better? anything coming up?\nP2: [W] Acknowledge gap → [W] F1 and F2 combined → [W] Events lined up?\n\nIf status is \"not_interested\":\nP1: [W] Respect decision → [W] F1 with numbers → [W] F2 growth → [W] Door open\nP2: [W] Respect gracefully → [W] F1 and F2 combined → [W] Around if changes, no pressure\nSubject: \"Been a While\" or \"Checking Back\"\nREMINDER: End with Best regards, / Sreeja / EventTitans`;\n\n// Feature pools per stage\nconst featurePools = {\n  1: [\n    'On-site check-in (3-5 sec per person)',\n    'QR check-in',\n    'Walk-in + online registration in one system'\n  ],\n  2: [\n    '0% Platform Fee for attendees (no hidden convenience charges)',\n    'Free + Paid event support (unlimited free registrations)',\n    'Offline check-in (works without internet)'\n  ],\n  3: [\n    'On-Spot Badge Printing',\n    'POS + QR ticketing at gate (cash, card, UPI - works online and offline)',\n    'Multi-day ticketing',\n    'Group check-ins with individual QR'\n  ],\n  4: [\n    '50+ exhibitions across India',\n    'White-label websites and messages (your brand first)',\n    'Data ownership (full attendee insights and exports)',\n    'Real-time sales tracking for clear and transparent revenue visibility'\n  ],\n  5: [\n    'Fast settlements (0-3 days) + transparent payout reports',\n    'On-ground venue support',\n    'Promoter and influencer tracking links (attribute sales accurately)',\n    '20+ integrated solutions (ticketing, badges, analytics, marketing)'\n  ],\n  reeng: [\n    'WhatsApp QR confirmations',\n    'Live Event Analytics',\n    'On-ground venue support',\n    '0% Platform Fee for attendees (no hidden convenience charges)'\n  ]\n};\n\n// Randomly pick 2-3 features and shuffle\nfunction pickFeatures(pool) {\n  const shuffled = [...pool].sort(() => Math.random() - 0.5);\n  const count = Math.min(2 + Math.floor(Math.random() * 2), pool.length); // 2 or 3\n  return shuffled.slice(0, count);\n}\n\n// Pick pattern\nconst patternCounts = { 1: 2, 2: 3, 3: 3, 4: 3, 5: 3 };\nconst maxP = isReengagement ? 2 : (patternCounts[stage] || 2);\nconst pattern = Math.floor(Math.random() * maxP) + 1;\n\n// Pick features\nconst pool = isReengagement ? featurePools.reeng : featurePools[stage];\nconst picked = pickFeatures(pool);\nconst featureAssignment = picked.map((f, i) => `F${i + 1}: ${f}`).join(' | ');\n\n// Build prompts\nconst systemPrompt = rules + '\\n\\n' + (isReengagement ? reengInstruction : stageInstructions[stage]);\n\nconst userMessage = isReengagement\n  ? `Re-engagement. Status: ${lead.original_status}. Lead: ${lead.event_name} | ${lead.city} | ${lead.venue} | ${lead.event_date}. USE P${pattern}. FEATURES: ${featureAssignment}. JSON only.`\n  : `S${stage}. Lead: ${lead.event_name} | ${lead.city} | ${lead.venue} | ${lead.event_date}. USE P${pattern}. FEATURES: ${featureAssignment}. JSON only.`;\n\nreturn [{\n  json: {\n    ...lead,\n    system_prompt: systemPrompt,\n    user_message: userMessage\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3168,
+        48
+      ],
+      "id": "d725833a-186b-45d8-8031-dc85dea841d6",
+      "name": "stage chooseing"
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $input.item.json;\n\nreturn [{\n  json: {\n    ...lead,\n    api_body: JSON.stringify({\n      model: \"claude-sonnet-4-20250514\",\n      max_tokens: 1024,\n      system: lead.system_prompt,\n      messages: [\n        { role: \"user\", content: lead.user_message }\n      ]\n    })\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3376,
+        48
+      ],
+      "id": "4efc6f5a-931e-4b6e-92c1-b31c9c55b72a",
+      "name": "Code in JavaScript"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Config1": {
+      "main": [
+        [
+          {
+            "node": "Read Master_Queue1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Master_Queue1": {
+      "main": [
+        [
+          {
+            "node": "Filter & Prioritize Leads1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter & Prioritize Leads1": {
+      "main": [
+        [
+          {
+            "node": "Has Leads?1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Leads?1": {
+      "main": [
+        [
+          {
+            "node": "Loop Each Lead1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Leads to Email1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Each Lead1": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Prepare Email Context1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Email Context1": {
+      "main": [
+        [
+          {
+            "node": "stage chooseing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Generate Email1": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response1": {
+      "main": [
+        [
+          {
+            "node": "Send Email (Gmail)1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Email (Gmail)1": {
+      "main": [
+        [
+          {
+            "node": "Calculate Next Send Date1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Next Send Date1": {
+      "main": [
+        [
+          {
+            "node": "Update Master_Queue1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Master_Queue1": {
+      "main": [
+        [
+          {
+            "node": "Calculate Random Delay1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Random Delay1": {
+      "main": [
+        [
+          {
+            "node": "Wait (Human Delay)1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait (Human Delay)1": {
+      "main": [
+        [
+          {
+            "node": "Loop Each Lead1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "stage chooseing": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "AI Generate Email1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "57086b6d-c949-4615-8ca9-e800e56d6763",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "a0e42c1d31da8fc890458d25fe306020bf89ef8b90e1e0252fbe295dd492109d"
+  },
+  "id": "kFxeeTbR9NBpFFzT",
+  "tags": [
+    {
+      "updatedAt": "2026-01-09T04:45:59.715Z",
+      "createdAt": "2026-01-09T04:45:59.715Z",
+      "id": "J5jJQdoW3QIrJ8fC",
+      "name": "TICKET99"
+    }
+  ]
+}
